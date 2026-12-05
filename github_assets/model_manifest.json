@@ -1,0 +1,27 @@
+{
+  "scale": 20,
+  "eye_plane_x": 9.49,
+  "groups": {
+    "footL_BODY": {
+      "triangles": 480
+    },
+    "footL_Material_001": {
+      "triangles": 30
+    },
+    "footR_BODY": {
+      "triangles": 480
+    },
+    "footR_Material_001": {
+      "triangles": 30
+    },
+    "body_BODY": {
+      "triangles": 2110
+    },
+    "body_GLOW": {
+      "triangles": 64
+    },
+    "body_SCREEN": {
+      "triangles": 72
+    }
+  }
+}

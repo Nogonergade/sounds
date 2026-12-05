@@ -1,0 +1,218 @@
+{
+  "hello_1.wav": {
+    "seconds": 0.6031,
+    "peak": 0.3212,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "hello_2.wav": {
+    "seconds": 0.6278,
+    "peak": 0.319,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "hello_3.wav": {
+    "seconds": 0.6045,
+    "peak": 0.3201,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "curious_1.wav": {
+    "seconds": 0.7196,
+    "peak": 0.3231,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "curious_2.wav": {
+    "seconds": 0.7089,
+    "peak": 0.323,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "curious_3.wav": {
+    "seconds": 0.7023,
+    "peak": 0.3221,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "ask_1.wav": {
+    "seconds": 0.8209,
+    "peak": 0.3162,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "ask_2.wav": {
+    "seconds": 0.8141,
+    "peak": 0.3213,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "ask_3.wav": {
+    "seconds": 0.8495,
+    "peak": 0.3185,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "happy_1.wav": {
+    "seconds": 0.7357,
+    "peak": 0.3188,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "happy_2.wav": {
+    "seconds": 0.7354,
+    "peak": 0.3138,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "happy_3.wav": {
+    "seconds": 0.7304,
+    "peak": 0.3167,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "pet_1.wav": {
+    "seconds": 1.058,
+    "peak": 0.3228,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "pet_2.wav": {
+    "seconds": 1.0318,
+    "peak": 0.3271,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "pet_3.wav": {
+    "seconds": 1.0258,
+    "peak": 0.3208,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "sad_1.wav": {
+    "seconds": 0.745,
+    "peak": 0.3235,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "sad_2.wav": {
+    "seconds": 0.792,
+    "peak": 0.3229,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "sad_3.wav": {
+    "seconds": 0.762,
+    "peak": 0.3238,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "sleep_1.wav": {
+    "seconds": 0.8866,
+    "peak": 0.3212,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "sleep_2.wav": {
+    "seconds": 0.8902,
+    "peak": 0.3241,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "sleep_3.wav": {
+    "seconds": 0.8618,
+    "peak": 0.3246,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "surprise_1.wav": {
+    "seconds": 0.5297,
+    "peak": 0.3158,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "surprise_2.wav": {
+    "seconds": 0.5277,
+    "peak": 0.3081,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "surprise_3.wav": {
+    "seconds": 0.5334,
+    "peak": 0.3137,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "heal_1.wav": {
+    "seconds": 0.8972,
+    "peak": 0.3229,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "heal_2.wav": {
+    "seconds": 0.8911,
+    "peak": 0.325,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "heal_3.wav": {
+    "seconds": 0.9113,
+    "peak": 0.3246,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "done_1.wav": {
+    "seconds": 0.6843,
+    "peak": 0.3229,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "done_2.wav": {
+    "seconds": 0.6731,
+    "peak": 0.3206,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "done_3.wav": {
+    "seconds": 0.6871,
+    "peak": 0.3238,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "play_1.wav": {
+    "seconds": 0.7171,
+    "peak": 0.3167,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "play_2.wav": {
+    "seconds": 0.728,
+    "peak": 0.3168,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "play_3.wav": {
+    "seconds": 0.7307,
+    "peak": 0.3196,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "shy_1.wav": {
+    "seconds": 0.5658,
+    "peak": 0.3173,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "shy_2.wav": {
+    "seconds": 0.5834,
+    "peak": 0.3176,
+    "sample_rate": 22050,
+    "channels": 1
+  },
+  "shy_3.wav": {
+    "seconds": 0.5659,
+    "peak": 0.3196,
+    "sample_rate": 22050,
+    "channels": 1
+  }
+}
