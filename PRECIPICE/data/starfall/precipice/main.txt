@@ -978,7 +978,30 @@ local function obj(i)
   return b
  end
 end
-local function place(r,m,d)
+local bakedMaterials={}
+local function bakeMaterial(key)
+ if bakedMaterials[key]~=nil then return bakedMaterials[key] or nil end
+ local ok,m=pcall(material.load,"precipice_live/b_"..key)
+ if ok and m then bakedMaterials[key]=m return m end
+ ok,m=pcall(function()
+  local source=mat("u_"..key)
+  local tex=source:getTexture("$basetexture")
+  if not tex then return nil end
+  local surface=material.create("UnlitGeneric")
+  surface:setTexture("$basetexture",tex)
+  -- Use model vertex colours, depth testing on.
+  local translucent=key=="s17" or key=="s18"
+  surface:setInt("$flags",2064+(translucent and 2105344 or 0))
+  if translucent then surface:setFloat("$alpha",key=="s17" and .16 or .24) end
+  surface:recompute()
+  return surface
+ end)
+ bakedMaterials[key]=ok and m or false
+ return bakedMaterials[key] or nil
+end
+local doorZones={4,5,6,9,11,7,15,8,14,2,3,5,11,13,6}
+local function place(r,m,d,zone,painted)
+
  local k=r[1]
  local pos=world(V(r[3],r[4],r[5]))
  local yaw=rot.y
@@ -991,8 +1014,13 @@ local function place(r,m,d)
  elseif k=="blade" then pos=at(-492,-145,11710)
  elseif k:sub(1,5)=="clock" then pos=at(-40,-285.9,11690) end
  local h=hologram.create(pos,A(0,yaw,0),"models/hunter/blocks/cube025x025x025.mdl")
- h:setNoDraw(true) h:setMesh(m) h:setMeshMaterial(mat(r[2]))
- local item={h=h,k=k,key=r[2],d=d,yaw=yaw,open=0,flat=false}
+ local surface=painted and bakeMaterial(r[2]) or nil
+ h:setNoDraw(true) h:setMesh(m)
+ h:setMeshMaterial(surface or mat("u_"..r[2]))
+ h:suppressEngineLighting(true)
+ if not zone or zone==0 then zone=10 end
+ if d then zone=doorZones[d] end
+ local item={h=h,k=k,surface=surface,baked=surface~=nil,zone=zone,key=r[2],d=d,yaw=yaw,open=0,flat=false}
  parts[#parts+1]=item
  if k=="blade" then fan=h end
 end
@@ -1036,6 +1064,69 @@ local function uv(b,j)
  local a,c,d,e,f=byte(b,j,j+4)
  return (a+c*256+d*65536+e*16777216+(f-128)*4294967296)/100000000
 end
+local bake,offsets,splitBudget=nil,{},0
+local function prepareBake()
+ local path="precipice/lighting1.dat"
+ local function valid(b) return b and #b==1587605 and b:sub(1,4)=="PL01" end
+ local b=readLocal(path)
+ if not valid(b) then
+  b=fetch("data/sf_filedata/"..path)
+  if not valid(b) then print("PRECIPICE / baked light missing, using dim fallback") return end
+  pcall(function() file.createDir("precipice") file.write(path,b) end)
+ end
+ local j=5
+ for i=1,#meta do
+  offsets[i]=j
+  local n,t,e,g=u16(b,j),u16(b,j+2),u16(b,j+4),byte(b,j+6)
+  if g<1 or g>15 or t~=meta[i][6]+e or t>21100 then return end
+  j=j+7+g+n+3*e+(g>1 and t or 0)
+ end
+ if j~=#b+1 then return end
+ bake=b
+ splitBudget=math.max(0,hologram.hologramsLeft()-164)
+end
+local greys={}
+for i=0,255 do greys[i]=Color(i,i,i,255) end
+local function buildSurfaces(points,verts,i)
+ if not bake then return {{mesh.createFromTable(verts,true),0,false}} end
+ local b,j=bake,offsets[i]
+ local n,t,e,g=u16(b,j),u16(b,j+2),u16(b,j+4),byte(b,j+6)
+ local firstColor=j+7+g
+ local cursor=firstColor+n
+ local group=j+7
+ if n~=#points+e then return {{mesh.createFromTable(verts,true),0,false}} end
+ for k=1,#points do
+  points[k].color=greys[byte(b,firstColor+k-1)]
+  if k%650==0 then coroutine.yield() end
+ end
+ for k=1,e do
+  local a=(u16(b,cursor)-1)*3
+  local side=byte(b,cursor+2)
+  cursor=cursor+3
+  local v,w,c=verts[a+1+side],verts[a+1+(side+1)%3],verts[a+1+(side+2)%3]
+  local mid={pos=(v.pos+w.pos)*.5,normal=(v.normal+w.normal)*.5,u=(v.u+w.u)*.5,v=(v.v+w.v)*.5,
+   color=greys[byte(b,firstColor+n-e+k-1)]}
+  local last=#verts
+  verts[a+1],verts[a+2],verts[a+3]=v,mid,c
+  verts[last+1],verts[last+2],verts[last+3]=mid,w,c
+  if k%120==0 then coroutine.yield() end
+ end
+ if g==1 or splitBudget<g-1 then return {{mesh.createFromTable(verts,true),byte(b,group),true}} end
+ splitBudget=splitBudget-g+1
+ local buckets,result={},{}
+ for k=1,g do buckets[k]={} end
+ for k=0,t-1 do
+  local arr=buckets[byte(b,cursor+k)+1]
+  local tail=#arr
+  arr[tail+1],arr[tail+2],arr[tail+3]=verts[k*3+1],verts[k*3+2],verts[k*3+3]
+  if k%350==0 then coroutine.yield() end
+ end
+ for k,v in ipairs(buckets) do
+  result[k]={mesh.createFromTable(v,true),byte(b,group+k-1),true}
+  coroutine.yield()
+ end
+ return result
+end
 local function unpackMesh(b,j,i)
  local v,t=u16(b,j+2),u16(b,j+4)
  if u16(b,j)~=i or t~=meta[i][6] or v<1 or j+5+34*v+6*t>#b then return nil,j end
@@ -1055,7 +1146,7 @@ local function unpackMesh(b,j,i)
   if k%640==0 then coroutine.yield() end
  end
  coroutine.yield()
- return mesh.createFromTable(verts,true),j
+ return buildSurfaces(points,verts,i),j
 end
 local worker=coroutine.wrap(function()
  requestPack(1)
@@ -1064,6 +1155,7 @@ local worker=coroutine.wrap(function()
  if not ok and images.title then ok,logo=pcall(material.createFromImage,images.title,"smooth mips") end
  if ok then loadingLogo=logo end
  coroutine.yield()
+ prepareBake() coroutine.yield()
  local n,buf,j=0,nil,5
  for i,r in ipairs(meta) do
   if i==first[n+1] then
@@ -1085,16 +1177,19 @@ local worker=coroutine.wrap(function()
   if not m then
    local body=obj(i)
    if not body then error("Missing OBJ "..i.." / check local files, GitHub push and HTTP permission") end
-   m=mesh.createFromObj(body,true).part
+   m={{mesh.createFromObj(body,true).part,0,false}}
   end
   if i==first[n+1]-1 then buf=nil end
   if i==110 then prepareImage("credits") end
-  if r[1]=="leaf" then
-   for d=1,#doors do place(r,m,d) coroutine.yield() end
-  else place(r,m) end
+  for _,piece in ipairs(m) do
+   if r[1]=="leaf" then
+    for d=1,#doors do place(r,piece[1],d,piece[2],piece[3]) coroutine.yield() end
+   else place(r,piece[1],nil,piece[2],piece[3]) end
+  end
   progress=i
   coroutine.yield()
  end
+ bake=nil
  loaded=true pcall(enableHud,nil,true) ready()
 end)
 -- A slot remains charged from dispatch through stop, including retired requests.
@@ -1301,7 +1396,7 @@ net.receive("pc",function()
  if a.checked then checkStep=1 end
  if a.load then
   active=true checkStep=0 completeUntil=0
-  local perms={"mesh","material.load","hologram.create","enablehud","light.create","bass.play2D","file.read","file.write","file.exists","file.existsInGame","material.imagecreate","http.get","bass.loadFile","bass.loadURL"}
+  local perms={"mesh","material.load","material.create","hologram.create","enablehud","light.create","bass.play2D","file.read","file.write","file.exists","file.existsInGame","material.imagecreate","http.get","bass.loadFile","bass.loadURL"}
   pcall(setupPermissionRequest,perms,"PRECIPICE / OBJ, materials, HUD, light, sound",true)
   pcall(enableHud,nil,true)
   print("PRECIPICE / Loading. If permission is required, use E on the chip.")
@@ -1369,32 +1464,134 @@ local function animate(p,t,now,dt)
    h:setAngles(A(0,rot.y,p>=10 and p<35 and (now*30*index)%360 or hands[index]))
   end
   if r.show~=on then h:setNoDraw(not on) r.show=on end
-  if r.flat~=flat then h:setMeshMaterial(mat((flat and "u_" or "")..r.key)) r.flat=flat end
+  if r.flat~=flat then h:setMeshMaterial(not flat and r.surface or mat("u_"..r.key)) r.flat=flat end
  end
 end
+-- Passage gates in lamps[] supply the steady state. Blueprint events override individual circuits.
+local circuits={1,1,1,1,1,2,3,4,5,6,7,14,15,8,1,9,7,7,7,7,7,7}
+local stages={}
+for i,v in ipairs(lamps) do
+ for _,p in ipairs(v[5]) do
+  stages[p]=stages[p] or {}
+  stages[p][circuits[i]]=true
+ end
+end
+local function flash(now,step,seed)
+ local f=math.sin(math.floor(now/step)*78.233+seed*13.79)*15213
+ return .08+.92*(f-math.floor(f))^.65
+end
+local function channels(p,t,now,pos)
+ local enabled=stages[p] or {}
+ local out={}
+ local function set(z,r,g,b,level)
+  local a=level or 1
+  out[z]=Color(math.floor(r*a),math.floor(g*a),math.floor(b*a),255)
+ end
+ local function off(z) set(z,12,16,25) end
+ local function cold(z,a) set(z,213,220,215,a) end
+ local function red(z,a) set(z,255,68,51,a) end
+ local function pulse(z,step) return flash(now,step,z) end
+ for z=1,15 do
+  if enabled[z] then cold(z) else set(z,58,69,94) end
+ end
+ if enabled[4] then set(10,248,226,192) end
+ if p>=13 and p<=21 or p==33 or p==34 then set(11,139,150,171) end
+ if p>=31 and p<=34 then set(13,140,154,161) end
+ if p==-1 then
+  set(3,181,192,222,t<15 and .94 or t<16.2 and 0 or t<17.4 and pulse(3,.05) or .75)
+ elseif p==6 then
+  if t>=2 and t<13 then
+   for _,z in ipairs({4,5,9,10}) do
+    if t<4 then cold(z,pulse(z,z==10 and .1 or .05))
+    elseif t<10 then off(z)
+    else cold(z,.08+.29*pulse(z,.05)) end
+   end
+  end
+ elseif p==7 and t<7.5 then
+  off(4) off(5) off(9)
+  if t>=5 and t<5.5 or t>=6.5 then cold(10,pulse(10,.05)) elseif t>=5.5 then off(10) end
+ elseif p==10 and t>=3 and t<8 then
+  for _,z in ipairs({4,5,9}) do cold(z,pulse(z,.05)) end
+  off(10)
+ elseif p==11 and s.e2 and now-s.e2<.7 then set(10,207,228,255)
+ elseif p==12 and s.e2 then off(5)
+ elseif p==15 and s.e3 and now-s.e3<3 then cold(6,pulse(6,.03))
+ elseif p==16 then
+  if s.e3 then off(6) else red(6) end
+  if t>=3 and t<3.2 then set(11,249,245,228) end
+ elseif p==20 then
+  for _,z in ipairs({4,5,9}) do red(z,.35+.65*pulse(z,.07)) end
+ elseif p==21 then red(7) red(6,pulse(6,.07))
+ elseif p==26 and t>=2 then
+  for _,z in ipairs({8,14,15}) do
+   if t<3.5 then off(z) else set(z,137,201,251,pulse(z,.05)) end
+  end
+ elseif p==27 and s.e4 then
+  local u=now-s.e4
+  if u<.2 then off(8) off(14) off(15)
+  elseif u>=1.2 and u<3.7 then red(8,pulse(8,.05)) red(14,pulse(14,.05))
+  elseif u>=3.7 then
+   off(8) off(14)
+   if u>=4.7 then red(14,u<5.2 and pulse(14,.05) or 1) end
+  end
+ elseif p==28 and t>=1 and (not s.e4 or now-s.e4<1) then
+  if t<1.7 then cold(14,pulse(14,.05)) else off(14) end
+ elseif p==30 and s.e4 then
+  for _,z in ipairs({8,14,15}) do
+   if now-s.e4<.7 then cold(z,pulse(z,.05)) else off(z) end
+  end
+ elseif p==32 and t>=.5 then cold(6)
+ elseif p==33 then cold(6) cold(11,.8)
+ elseif p==34 then
+  red(6)
+  if s.wash then cold(6,.8) end
+  if s.bath then
+   local u=now-s.bath-5
+   if u>=0 then
+    if u<.4 or u>=3.4 and u<6.9 or u>=7.6 and u<8.1 then
+     set(2,255,207,53,pulse(2,u<.4 and .03 or .02))
+    else off(2) end
+    if u>=.4 and not s.done then off(6) end
+   end
+  end
+ elseif p==37 then
+  local distance=(pos-at(-40,-5009,11115)):getLength()
+  local q=math.min(1,distance/900)
+  set(1,244,57+158*q,45+170*q,math.min(1,.3+.7*q))
+ end
+ return out
+end
+local function torchOn(now)
+ if not s.torch or s.finish then return false end
+ if s.p>=22 and s.p<30 then return false end
+ if s.p==30 then return s.e4 and now-s.e4>=1.2 end
+ if s.p==32 then return now-s.t<.5 end
+ if s.p==33 then return false end
+ if s.p==34 then return s.bath and now-s.bath>=14.1 end
+ return s.p<37
+end
 local function lighting(p,t,now,pos)
- local dark=p==6 and t>4 and t<10 or p==7 and t<5 or p==30 and s.e4 and now-s.e4<3
- local flicker=p==6 and t>2 and t<4 or p==10 and t>3 and t<8 or p==15 and s.e3 and now-s.e3<3 or p==20 or p==28 and t>1 and not s.e4
- local red=p==16 or p==20 or p==21 or p==34
- local intensity=dark and .04 or flicker and math.random()^2*3 or 1.45
- local count=0
- for _,v in ipairs(lamps) do
-  local enabled=false
-  for _,n in ipairs(v[5]) do if n==p then enabled=true break end end
-  if enabled then
-   local q=at(v[2],v[3],v[4]+(v[1]:find("Mur") and 0 or 195))
-   if (q-pos):getLength()<540 and count<7 then
-    count=count+1
-    if not lampsOn[count] then lampsOn[count]=light.create(q,200,1,Color(255,220,186)) end
-    local l=lampsOn[count]
-    l:setPos(q) l:setSize(v[6]*.45) l:setDieTime(.15) l:setDecay(0)
-    l:setBrightness(intensity) l:setColor(red and Color(255,29,14) or Color(255,222,193)) l:draw()
+ local palette=channels(p,t,now,pos)
+ local white=Color(255,255,255)
+ local boost=torchOn(now)
+ for _,r in ipairs(parts) do
+  if r.show then
+   local z=r.zone
+   if r.k=="ghost" or r.k=="head" then z=p==16 and 11 or p==27 and 14 or p==-1 and 3 or 10 end
+   local c=palette[z] or palette[10]
+   local cr,cg,cb=c.r,c.g,c.b
+   if boost then cr=math.max(55,cr) cg=math.max(52,cg) cb=math.max(45,cb) end
+   if not r.baked then cr=cr*.36 cg=cg*.36 cb=cb*.36 end
+   local id=flat and -1 or cr*65536+cg*256+cb
+   if id~=r.tint then
+    r.h:setColor(flat and white or Color(cr,cg,cb,255))
+    r.tint=id
    end
   end
  end
 end
 local function torch()
- if not s.torch or s.p>=32 and s.p<=34 or s.finish then
+ if not torchOn(T()) or flat then
   if beam then beam:remove() beam=nil end
   return
  end
@@ -1423,7 +1620,7 @@ hook.add("think","visuals",function()
  local dt=math.min(.15,now-last) last=now
  local p,t,pos=s.p,now-s.t,player():getPos()
  animate(p,t,now,dt)
- pcall(lighting,p,t,now,pos)
+ lighting(p,t,now,pos)
  soundscape(p,t,now,pos)
 end)
 -- Scratch strokes in a 14 by 26 grid. Draw only ink over the player's view.
@@ -1494,11 +1691,21 @@ hook.add("DrawHUD","screen",function()
   return
  end
  local t=T()-s.t
+ if torchOn(T()) and not flat then
+  -- Vertex-coloured unlit surfaces need a separate view-space beam.
+  render.overrideBlend(true,BLEND.DST_COLOR,BLEND.ONE,BLENDFUNC.ADD)
+  for k=1,16 do
+   render.setRGBA(21,20,16,255)
+   render.drawFilledCircle(w*.5,h*.5,h*(.086+.015*k))
+  end
+  render.overrideBlend(false)
+  render.setMaterial()
+ end
  if s.p==-1 then tint(255*(1-t/8)+math.max(0,1-math.abs(t-11))*230)
- elseif s.p==6 and t>=4 and t<10 then tint(218)
+ elseif s.p==6 and t>=4 and t<10 then tint(90)
  elseif s.p==11 and s.e2 and T()-s.e2<.7 then tint(160,255,255,255)
- elseif s.blood then tint(88,140,0,0)
- elseif s.p==30 and s.e4 and T()-s.e4<3 then tint(240)
+ elseif s.blood and s.bath and T()-s.bath<5.4 then tint(32,120,14,0)
+
  elseif s.p<37 then tint(255-t*740) end
  if s.finish then
   local f=T()-s.finish

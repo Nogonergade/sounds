@@ -1,0 +1,9 @@
+"UnlitGeneric"
+{
+ "$basetexture" "precipice_live/s17"
+ "$vertexcolor" "1"
+ "$model" "1"
+ "$translucent" "1"
+ "$alpha" "0.16"
+ "$nocull" "1"
+}
