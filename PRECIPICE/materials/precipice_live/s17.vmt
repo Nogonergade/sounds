@@ -1,0 +1,8 @@
+"VertexLitGeneric"
+{
+ "$basetexture" "precipice_live/s17"
+ "$model" "1"
+ "$translucent" "1"
+ "$alpha" "0.16"
+ "$nocull" "1"
+}

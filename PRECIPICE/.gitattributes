@@ -1,0 +1,6 @@
+*.obj -text
+*.vtf -text
+*.ogg -text
+*.png -text
+*.txt text eol=lf
+*.vmt text eol=lf

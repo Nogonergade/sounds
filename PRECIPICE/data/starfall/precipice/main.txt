@@ -1,0 +1,1266 @@
+--@name PRECIPICE | Starfall
+--@shared
+local V,A,T=Vector,Angle,timer.curtime
+local origin=chip():getPos()+V(0,0,210)
+local rot=A(0,chip():getAngles().y,0)
+local function world(v)
+ local pos=localToWorld(v,A(),origin,rot)
+ return pos
+end
+local function at(x,y,z) return world(V(x,-y,z-11444)*.45) end
+local function initial() return {p=-1,o={},t=T(),start=T()} end
+local s=initial()
+local function visible(k)
+ local p=s.p
+ local d=tonumber(k:match("^door(%d+)$"))
+ if d then
+  if d==12 then return s.secret end
+  if d==13 then return s.bed end
+  if d>=14 then return p>=31 end
+  if d==6 then return p<36 end
+  return true
+ end
+ if k=="secret" then return s.secret end
+ if k=="window" or k=="cache" then return not s.secret end
+ if k=="cachegone" then return not s.secret and p<36 end
+ if k=="gone" then return p<36 end
+ if k=="stairs" or k=="enddoors" then return p>=36 end
+ if k=="bedwindow" then return not s.bed end
+ if k=="beddoor" then return s.bed end
+ if k=="wallA" or k=="wallB" then return p<31 end
+ if k=="newA" or k=="newB" then return p>=31 end
+ if k=="wash" then return not s.wash end
+ if k=="torch" then return p==13 and not s.torch end
+ if k=="art" then return not s.art end
+ if k=="art2" then return s.art end
+ if k=="tvb" then return not s.broken end
+ if k=="broken" then return s.broken end
+ if k=="dead" then return p>=32 end
+ if k=="deadbath" then return s.blood end
+ if k=="bugs" or k=="roach" then return p<2 end
+ if k=="ghost" or k=="head" or k=="runner" then return false end
+ local n=tonumber(k:match("^man(%d+)$"))
+ if n then
+  if p>=33 then return n==9 end
+  if p<21 then return false end
+  if p==30 then return n~=1 end
+  if p==29 then return n~=3 end
+  if p==28 then return n<=4 end
+  if p>=25 then return true end
+  return n<=p-20
+ end
+ return true
+end
+local doors={{-40,-564,11444,90},
+{371,-147,11444,0},
+{-600,-235,11444,-90},
+{-1090,-789,11108,-90},
+{-600,-1193,11444,-90},
+{-43,-2671,11444,90},
+{1702,846,11762,90},
+{722,-147,11444,0},
+{1422,-7,11444,90},
+{-811,-717,11444,0},
+{667,-1071,11428,90},
+{-37,-2,11444,-90},
+{-825,-1641,11444,90},
+{862,-287,11444,90},
+{-516,-717,11444,180}}
+
+if SERVER then
+local batches={{"base",{-41,-4066,11403},
+{{-124,-5453,11096,44,-4109,11108},
+{-127,-5453,11108,-121,-4109,11374},
+{-128,-5456,11108,48,-5442,11374},
+{41,-5453,11108,47,-4109,11374},
+{-124,-4109,11096,44,-2765,11108},
+{-127,-4109,11108,-121,-2765,11374},
+{41,-4109,11108,47,-2765,11374},
+{-127,-3013,11432,41,-2677,11444},
+{-130,-3013,11444,-124,-2677,11710},
+{38,-3013,11444,44,-2677,11710}}},
+{"base",{-808,-2151,11438},
+{{-909,-2320,11432,-807,-2217,11444},
+{-909,-2320,11432,-721,-2119,11444},
+{-909,-2316,11432,-841,-2217,11444},
+{-909,-2217,11432,-738,-1983,11444},
+{-909,-2217,11432,-734,-2083,11444},
+{-909,-2217,11432,-730,-2107,11444},
+{-906,-2316,11432,-841,-2251,11444},
+{-906,-2313,11432,-862,-2251,11444},
+{-902,-2313,11432,-862,-2275,11444},
+{-807,-2320,11432,-707,-2131,11444}}},
+{"base",{-434,-2093,11403},
+{{-807,-2320,11432,-694,-2141,11444},
+{-807,-2320,11432,-673,-2145,11444},
+{-690,-2319,11432,-573,-2148,11444},
+{-639,-2319,11432,-573,-2150,11444},
+{-573,-2375,11432,-460,-2095,11444},
+{-912,-2217,11444,-906,-1983,11710},
+{-807,-2323,11444,-690,-2316,11710},
+{-690,-2322,11444,-157,-2316,11710},
+{-573,-2154,11444,-157,-2148,11710},
+{-124,-2765,11096,44,-1421,11108}}},
+{"base",{-181,-2093,11409},
+{{-127,-2765,11108,-121,-1421,11374},
+{-460,-2319,11432,-151,-2151,11444},
+{-151,-2346,11432,44,-2124,11444},
+{-124,-2655,11432,44,-1575,11444},
+{-127,-2655,11444,-121,-2352,11710},
+{-127,-2118,11444,-121,-1575,11710},
+{-183,-2674,11466,-93,-2668,11692},
+{41,-2765,11108,47,-1421,11374},
+{41,-2655,11444,47,-1575,11710},
+{7,-2674,11466,97,-2668,11692}}},
+{"base",{0,-1558,11563},
+{{-965,-1642,11432,-685,-1138,11444},
+{-909,-2049,11432,-740,-1983,11444},
+{-685,-1641,11432,-517,-1193,11444},
+{-965,-1556,11444,-959,-1276,11710},
+{-945,-1641,11444,-939,-1578,11710},
+{-685,-1644,11444,-517,-1638,11710},
+{-520,-1641,11444,-514,-1193,11710},
+{365,-1668,11417,965,-1068,11429},
+{362,-1669,11429,368,-1069,11709},
+{365,-1670,11429,965,-1664,11709}}},
+{"base",{-117,-1062,11402},
+{{365,-1669,11696,965,-1069,11708},
+{962,-1669,11429,968,-1069,11709},
+{-1174,-791,11096,-1006,-455,11108},
+{-1177,-791,11108,-1171,-455,11374},
+{-1009,-791,11108,-1003,-455,11374},
+{-1200,-846,11433,-880,-641,11445},
+{-1200,-777,11433,-854,-641,11445},
+{-1203,-846,11445,-1197,-641,11578},
+{-1200,-849,11445,-880,-843,11578},
+{-516,-804,11108,-95,-798,11608}}},
+{"base",{-708,-916,11569},
+{{-515,-807,11428,-493,-627,11446},
+{-856,-857,11432,-520,-577,11444},
+{-684,-1193,11432,-516,-857,11444},
+{-880,-777,11433,-828,-654,11445},
+{-964,-1196,11444,-684,-1190,11710},
+{-945,-1255,11444,-939,-1192,11710},
+{-810,-860,11444,-684,-854,11710},
+{-687,-1193,11444,-681,-857,11710},
+{-519,-1193,11444,-513,-857,11710},
+{-516,-804,11444,-453,-798,11710}}},
+{"base",{-260,-745,11397},
+{{-516,-804,11444,-396,-798,11698},
+{-516,-804,11444,-334,-798,11679},
+{-516,-804,11444,-277,-798,11647},
+{-883,-846,11445,-877,-777,11578},
+{-809,-857,11466,-803,-767,11692},
+{-90,-801,11096,362,-633,11108},
+{-223,-804,11108,-95,-798,11562},
+{-177,-804,11108,-95,-798,11508},
+{-132,-804,11108,-95,-798,11446},
+{-90,-804,11108,362,-798,11374}}},
+{"base",{-204,-717,11210},
+{{-112,-825,11112,-89,-609,11130},
+{-135,-796,11132,-113,-638,11150},
+{-158,-796,11151,-135,-638,11169},
+{-181,-796,11171,-158,-638,11189},
+{-203,-796,11190,-181,-638,11209},
+{-226,-796,11210,-203,-638,11228},
+{-249,-796,11230,-226,-638,11248},
+{-274,-796,11252,-251,-638,11270},
+{-297,-796,11272,-274,-638,11290},
+{-319,-796,11291,-297,-638,11309}}},
+{"base",{-224,-315,11510},
+{{-342,-796,11311,-319,-638,11329},
+{-365,-796,11330,-342,-638,11349},
+{-387,-796,11350,-364,-638,11368},
+{-410,-796,11370,-387,-638,11388},
+{-432,-796,11389,-410,-638,11407},
+{-455,-796,11409,-432,-638,11427},
+{-487,-796,11428,-455,-638,11446},
+{-493,-801,11432,-456,-633,11444},
+{-124,-903,11432,44,273,11444},
+{-127,-903,11444,-121,-264,11710}}},
+{"base",{567,-717,11358},
+{{360,-804,11108,781,-798,11608},
+{360,-804,11108,488,-798,11562},
+{360,-804,11108,442,-798,11508},
+{360,-804,11108,397,-798,11446},
+{354,-825,11112,377,-609,11130},
+{378,-796,11132,400,-638,11150},
+{400,-796,11151,423,-638,11169},
+{423,-796,11171,446,-638,11189},
+{446,-796,11190,468,-638,11209},
+{468,-796,11210,491,-638,11228}}},
+{"base",{503,-669,11470},
+{{491,-796,11230,514,-638,11248},
+{365,-1074,11429,965,-1068,11709},
+{41,-903,11444,47,-264,11710},
+{516,-796,11252,539,-638,11270},
+{539,-796,11272,562,-638,11290},
+{562,-796,11291,584,-638,11309},
+{584,-796,11311,607,-638,11329},
+{607,-796,11330,630,-638,11349},
+{629,-796,11350,652,-638,11368},
+{652,-796,11370,675,-638,11388}}},
+{"base",{744,-550,11549},
+{{675,-796,11389,697,-638,11407},
+{697,-796,11409,720,-638,11427},
+{758,-807,11428,780,-627,11446},
+{720,-796,11428,752,-638,11446},
+{721,-801,11432,758,-633,11444},
+{778,-801,11432,946,-293,11444},
+{718,-804,11444,946,-798,11710},
+{661,-804,11444,781,-798,11698},
+{599,-804,11444,781,-798,11679},
+{542,-804,11444,781,-798,11647}}},
+{"base",{-123,-546,11411},
+{{943,-801,11444,949,-293,11710},
+{-1195,-464,11112,-979,-442,11130},
+{-1195,-443,11112,-998,-426,11130},
+{-1165,-441,11132,-1004,-391,11144},
+{-1165,-441,11138,-1004,-391,11150},
+{-1159,-421,11151,-999,-357,11163},
+{-1159,-421,11157,-999,-357,11169},
+{-1151,-400,11171,-992,-324,11183},
+{-1151,-400,11177,-992,-324,11189},
+{-1140,-380,11190,-984,-292,11209}}},
+{"base",{-1022,-257,11259},
+{{-1127,-361,11210,-974,-262,11222},
+{-1127,-361,11216,-974,-262,11228},
+{-1110,-343,11230,-962,-232,11242},
+{-1110,-343,11236,-962,-232,11248},
+{-1088,-323,11252,-948,-202,11264},
+{-1088,-323,11258,-948,-202,11270},
+{-1066,-307,11272,-933,-177,11284},
+{-1066,-307,11278,-933,-177,11290},
+{-1042,-292,11291,-917,-154,11303},
+{-1042,-292,11297,-917,-154,11309}}},
+{"base",{-647,-366,11358},
+{{-1016,-278,11311,-900,-134,11323},
+{-1016,-278,11317,-900,-134,11329},
+{-1200,-644,11445,-854,-638,11578},
+{-516,-636,11108,-95,-630,11608},
+{-987,-266,11330,-882,-115,11342},
+{-987,-266,11337,-882,-115,11349},
+{-958,-255,11350,-864,-100,11362},
+{-958,-255,11356,-864,-100,11368},
+{-926,-246,11370,-844,-88,11382},
+{-926,-246,11376,-844,-88,11388}}},
+{"base",{-677,-317,11417},
+{{-894,-238,11389,-824,-78,11401},
+{-894,-238,11395,-824,-78,11407},
+{-861,-233,11409,-804,-72,11421},
+{-861,-233,11415,-804,-72,11427},
+{-826,-229,11428,-774,-68,11440},
+{-769,-237,11428,-733,-57,11446},
+{-768,-238,11428,-733,-58,11446},
+{-826,-233,11432,-768,-63,11444},
+{-740,-232,11432,-460,-64,11444},
+{-684,-577,11432,-516,-241,11444}}},
+{"base",{-491,-363,11572},
+{{-826,-229,11434,-774,-68,11446},
+{-810,-580,11444,-684,-574,11710},
+{-740,-66,11444,-157,-60,11710},
+{-687,-577,11444,-681,-241,11710},
+{-519,-577,11444,-513,-241,11710},
+{-516,-636,11444,-453,-630,11710},
+{-516,-636,11444,-396,-630,11698},
+{-516,-636,11444,-334,-630,11679},
+{-516,-636,11444,-277,-630,11647},
+{-809,-667,11466,-803,-577,11692}}},
+{"base",{-189,-181,11409},
+{{-740,-234,11466,-650,-228,11692},
+{-550,-234,11466,-460,-228,11692},
+{-223,-636,11108,-95,-630,11562},
+{-177,-636,11108,-95,-630,11508},
+{-132,-636,11108,-95,-630,11446},
+{-90,-636,11108,362,-630,11374},
+{-460,-231,11432,-151,-63,11444},
+{-151,-258,11432,71,-36,11444},
+{-460,-234,11444,-157,-228,11710},
+{-127,-30,11444,-121,273,11710}}},
+{"base",{798,-181,11409},
+{{360,-636,11108,781,-630,11608},
+{360,-636,11108,488,-630,11562},
+{360,-636,11108,442,-630,11508},
+{360,-636,11108,397,-630,11446},
+{71,-231,11432,716,-63,11444},
+{77,-66,11444,716,-60,11710},
+{77,-234,11444,716,-228,11710},
+{41,-30,11444,47,273,11710},
+{716,-286,11432,1556,-6,11444},
+{718,-636,11444,781,-630,11710}}},
+{"base",{1053,-237,11571},
+{{661,-636,11444,781,-630,11698},
+{599,-636,11444,781,-630,11679},
+{542,-636,11444,781,-630,11647},
+{722,-10,11444,1002,-4,11710},
+{775,-633,11444,781,-293,11710},
+{999,-7,11444,1005,56,11710},
+{719,-287,11466,725,-197,11692},
+{719,-97,11466,725,-7,11692},
+{725,-286,11698,1565,-6,11710},
+{1002,-6,11432,1282,162,11444}}},
+{"base",{1531,-115,11571},
+{{1338,-1,11432,1506,335,11444},
+{1002,-290,11444,1562,-284,11710},
+{1279,-7,11444,1285,56,11710},
+{1335,-1,11444,1341,335,11710},
+{1282,-10,11466,1372,-4,11692},
+{1472,-10,11466,1652,-4,11692},
+{1002,-6,11698,1282,162,11710},
+{1892,-286,11432,2060,-6,11444},
+{1618,-1,11432,1786,335,11444},
+{1556,-566,11432,1892,-6,11444}}},
+{"base",{1812,-116,11571},
+{{1594,-5,11432,1810,22,11450},
+{1842,-10,11444,2122,-4,11710},
+{1842,-290,11444,2122,-284,11710},
+{1503,-1,11444,1509,335,11710},
+{1615,-1,11444,1621,335,11710},
+{1783,-1,11444,1789,335,11710},
+{1559,-567,11444,1565,-287,11710},
+{1839,-567,11444,1845,-287,11710},
+{1562,-563,11444,1842,-557,11710},
+{1906,-286,11444,1912,-6,11710}}},
+{"base",{1871,-203,11655},
+{{1752,-10,11466,1842,-4,11692},
+{1901,-286,11698,2741,-6,11710},
+{1565,-566,11698,1901,-6,11710},
+{1002,51,11444,1282,57,11710},
+{1615,2,11428,1621,48,11766},
+{1783,2,11428,1789,48,11766},
+{1615,2,11428,1621,103,11828},
+{1783,2,11428,1789,103,11828},
+{1615,2,11428,1621,160,11882},
+{1783,2,11428,1789,160,11882}}},
+{"base",{1712,261,11678},
+{{1615,2,11428,1621,520,11928},
+{1783,2,11428,1789,520,11928},
+{1617,8,11432,1810,22,11450},
+{1623,24,11452,1781,51,11470},
+{1623,51,11471,1781,79,11489},
+{1623,80,11491,1781,107,11509},
+{1623,107,11510,1781,135,11529},
+{1623,135,11530,1781,163,11548},
+{1623,163,11550,1781,191,11568},
+{1623,194,11572,1781,222,11590}}},
+{"base",{1702,370,11679},
+{{1623,222,11592,1781,250,11610},
+{1623,250,11611,1781,278,11629},
+{1623,278,11631,1781,306,11649},
+{1623,306,11650,1781,334,11669},
+{1623,334,11670,1781,361,11688},
+{1623,362,11690,1781,390,11708},
+{1623,390,11709,1781,417,11727},
+{1623,417,11729,1781,445,11747},
+{1612,491,11748,1792,519,11766},
+{1623,445,11748,1781,484,11766}}},
+{"base",{1702,541,11889},
+{{1618,520,11750,1786,856,11762},
+{1618,446,11752,1786,492,11764},
+{1615,520,11762,1621,856,12028},
+{1783,520,11762,1789,856,12028},
+{1615,226,11764,1621,520,11967},
+{1783,226,11764,1789,520,11967},
+{1615,296,11764,1621,520,11999},
+{1783,296,11764,1789,520,11999},
+{1615,373,11764,1621,520,12018},
+{1783,373,11764,1789,520,12018}}},
+{"base",{1702,652,11896},
+{{1615,443,11764,1621,520,12030},
+{1783,443,11764,1789,520,12030},
+{1617,851,11762,1787,861,12028}}},
+{"gone",{-40,-1239,11571},
+{{-124,-1575,11432,44,-903,11444},
+{-127,-1575,11444,-121,-903,11710},
+{41,-1575,11444,47,-903,11710}}},
+{"stairs",{-40,-1165,11358},
+{{-127,-1421,11108,-121,-1296,11374},
+{-127,-1421,11108,-121,-1185,11343},
+{-148,-1428,11112,68,-1401,11130},
+{-125,-1415,11112,68,-1401,11130},
+{41,-1421,11108,47,-1375,11446},
+{41,-1421,11108,47,-1320,11508},
+{41,-1421,11108,47,-1263,11562},
+{41,-1421,11108,47,-903,11608},
+{-119,-1399,11132,39,-1372,11150},
+{-119,-1372,11151,39,-1344,11169}}},
+{"stairs",{-44,-1123,11401},
+{{-119,-1343,11171,39,-1316,11189},
+{-119,-1316,11190,39,-1288,11209},
+{-119,-1288,11210,39,-1260,11228},
+{-119,-1260,11230,39,-1232,11248},
+{-119,-1229,11252,39,-1201,11270},
+{-127,-1238,11261,-121,-1086,11631},
+{-127,-1185,11261,-121,-903,11490},
+{-119,-1201,11272,39,-1173,11290},
+{-119,-1173,11291,39,-1145,11309},
+{-119,-1145,11311,39,-1117,11329}}},
+{"stairs",{-54,-1139,11407},
+{{-119,-1117,11330,39,-1089,11349},
+{-127,-1375,11343,-121,-1296,11484},
+{-158,-1295,11346,-127,-1289,11480},
+{-158,-1245,11346,-127,-1239,11480},
+{-119,-1089,11350,39,-1062,11368},
+{-119,-1061,11370,39,-1033,11388},
+{-119,-1033,11389,39,-1006,11407},
+{-119,-1006,11409,39,-978,11427},
+{-130,-932,11428,50,-904,11446},
+{-119,-978,11428,39,-939,11446}}},
+{"stairs",{-55,-1050,11571},
+{{-124,-977,11432,44,-931,11444},
+{-127,-1028,11444,-121,-903,11710},
+{-158,-1085,11493,-127,-1079,11627},
+{-158,-1035,11493,-127,-1029,11627},
+{41,-1197,11444,47,-903,11647},
+{41,-1127,11444,47,-903,11679},
+{41,-1050,11444,47,-903,11698},
+{41,-980,11444,47,-903,11710}}},
+{"wash",{-778,-717,11577},
+{{-781,-857,11444,-775,-577,11710}}},
+{"wallB",{-516,-717,11577},
+{{-519,-857,11444,-513,-577,11710}}},
+{"bedwindow",{-825,-1641,11577},
+{{-965,-1644,11444,-685,-1638,11710}}},
+{"wallA",{862,-287,11577},
+{{722,-290,11444,1002,-284,11710}}},
+{"window",{-37,-2,11577},
+{{-177,-5,11444,103,1,11710}}},
+{"secret",{-37,-2,11579},
+{{-177,-5,11466,-87,1,11692},
+{13,-5,11466,103,1,11692}}},
+{"beddoor",{-825,-1641,11579},
+{{-965,-1644,11466,-875,-1638,11692},
+{-775,-1644,11466,-685,-1638,11692}}},
+{"newA",{862,-287,11579},
+{{722,-290,11466,812,-284,11692},
+{912,-290,11466,1002,-284,11692}}},
+{"newB",{-516,-717,11579},
+{{-519,-857,11466,-513,-767,11692},
+{-519,-667,11466,-513,-577,11692}}},
+{"door01",{-40,-564,11554},
+{{-86,-569,11444,6,-559,11664}}},
+{"door02",{371,-147,11554},
+{{366,-193,11444,376,-101,11664}}},
+{"door03",{-600,-235,11554},
+{{-646,-240,11444,-554,-230,11664}}},
+{"door04",{-1090,-789,11218},
+{{-1136,-794,11108,-1044,-784,11328}}},
+{"door05",{-600,-1193,11554},
+{{-646,-1198,11444,-554,-1188,11664}}},
+{"door06",{-43,-2671,11554},
+{{-89,-2676,11444,3,-2666,11664}}},
+{"door07",{1702,846,11872},
+{{1656,841,11762,1748,851,11982}}},
+{"door08",{722,-147,11554},
+{{717,-193,11444,727,-101,11664}}},
+{"door09",{1422,-7,11554},
+{{1376,-12,11444,1468,-2,11664}}},
+{"door10",{-811,-717,11554},
+{{-816,-763,11444,-806,-671,11664}}},
+{"door11",{667,-1071,11538},
+{{621,-1076,11428,713,-1066,11648}}},
+{"door12",{-37,-2,11554},
+{{-83,-7,11444,9,3,11664}}},
+{"door13",{-825,-1641,11554},
+{{-871,-1646,11444,-779,-1636,11664}}},
+{"door14",{862,-287,11554},
+{{816,-292,11444,908,-282,11664}}},
+{"door15",{-516,-717,11554},
+{{-521,-763,11444,-511,-671,11664}}}}
+
+local who,save,ready,waitAt,lock,nextTick
+local props={}
+local function send(msg,target)
+ if target and target:isValid() then net.start("pc") net.writeTable(msg) net.send(target) end
+end
+local function notice(p,msg) send({msg=msg},p) end
+local function solid(i)
+ local k=batches[i][1]
+ local d=tonumber(k:match("^door(%d+)$"))
+ local on=save and visible(k) and not (d and s.o[d]) or false
+ if props[i].on~=on then props[i].ent:setSolid(on) props[i].on=on end
+end
+local function sync(sound)
+ for i=1,#props do solid(i) end
+ send({state=s,sound=sound},who)
+end
+local function spawn(i)
+ local b=batches[i]
+ local c=b[2]
+ local hulls={}
+ for _,box in ipairs(b[3]) do
+  local h={}
+  for x=1,4,3 do for y=2,5,3 do for z=3,6,3 do
+   h[#h+1]=V(box[x]-c[1],c[2]-box[y],box[z]-c[3])*.45
+  end end end
+  hulls[#hulls+1]=h
+ end
+ local e=prop.createCustom(at(c[1],c[2],c[3]),rot,hulls,true)
+ e:setColor(Color(255,255,255,0))
+ props[i]={ent=e}
+ solid(i)
+end
+local function move(x,y,z,yaw)
+ who:setPos(at(x,y,z))
+ pcall(function() who:setEyeAngles(A(0,rot.y+yaw,0)) end)
+end
+local function leave()
+ if who and who:isValid() then
+  if save then
+   pcall(function() if who:isAlive() then who:setPos(save.pos) who:setEyeAngles(save.ang) end end)
+   pcall(function() who:setWalkSpeed(save.walk) who:setRunSpeed(save.run) who:setJumpPower(save.jump) end)
+  end
+  send({stop=true},who)
+ end
+ who,save,ready=nil,nil,nil
+ s=initial()
+ for i=1,#props do if props[i].ent:isValid() then solid(i) end end
+end
+hook.add("removed","exit",leave)
+net.receive("ready",function(_,ply)
+ if who==ply then ready=true end
+end)
+local function joinName(txt)
+ if string.sub(txt,1,5)~="!join" then return end
+ local i,j=6,#txt
+ while i<=j and string.byte(txt,i)<=32 do i=i+1 end
+ if i==6 then return end
+ while j>i and string.byte(txt,j)<=32 do j=j-1 end
+ if j-i<2 or string.byte(txt,i)~=34 or string.byte(txt,j)~=34 then return end
+ local name=string.sub(txt,i+1,j-1)
+ if not string.find(name,'"',1,true) then return name end
+end
+hook.add("PlayerSay","seat",function(p,txt)
+ local name=joinName(txt)
+ if name then
+  if who then notice(p,"Occupied / "..who:getName()) return end
+  local target,rank,duplicate=nil,0,false
+  local query=string.lower(name)
+  for _,v in ipairs(find.allPlayers()) do
+   local nick=v:getName()
+   local folded=string.lower(nick)
+   local score=nick==name and 3 or folded==query and 2 or string.find(folded,query,1,true) and 1 or 0
+   if score>rank then target,rank,duplicate=v,score,false
+   elseif score==rank then duplicate=true end
+  end
+  if not target then notice(p,"Player not found") return end
+  if duplicate then notice(p,"Multiple matches. Use the full nickname.") return end
+  if p~=owner() and p~=target then notice(p,"You can only join yourself") return end
+  if not hasPermission("prop.createCustom") or not hasPermission("prop.create") then notice(p,"Missing prop.createCustom or prop.create") return end
+  if not hasPermission("player.setPos",target) then notice(p,"Missing player.setPos") return end
+  who=target waitAt=T() lock=0
+  send({load=true},who)
+ elseif txt=="!leave" and who and (p==owner() or p==who) then leave()
+ elseif txt=="!status" then notice(p,"Props "..#props.."/"..#batches.." | "..(who and who:getName() or "Free").." | P"..s.p)
+ elseif p==who and (txt=="!texture" or txt=="!hint") then send({cmd=txt},who) end
+end)
+local function stage(n)
+ if s.art then s.art=false end
+ if n>=17 then s.broken=true end
+ s.p=n s.t=T() s.e2=nil s.e3=nil s.e4=nil
+ if n==0 or n>=1 and n<=6 or n>=8 and n<=11 or n>=18 and n<=20 then
+  s.o={[1]=true} move(-40,-630,11450,-90)
+ elseif n==13 then s.o[3]=true s.o[5]=true
+ elseif n>=14 and n<=17 then s.o={[5]=true} move(-600,-1127,11450,90)
+ elseif n==21 then s.o[3]=true s.o[5]=true
+ elseif n>=22 and n<=29 then s.o={[8]=true} move(656,-147,11450,0)
+ elseif n==31 then s.o[14]=true s.o[15]=true
+ elseif n==32 then s.o[5]=false
+ elseif n==34 then s.o[5]=false s.o[3]=false
+ elseif n==36 then s.o[1]=true end
+ sync("dooropening02_audio")
+end
+local function click(d)
+ local p=s.p
+ if p==-1 and d==11 then stage(0)
+ elseif d==4 and (p>=0 and p<=6 or p>=8 and p<=11 or p>=18 and p<=20 or p==35) then stage(p+1)
+ elseif p==7 and d==2 then s.secret=true sync("gate_metal")
+ elseif p==7 and d==12 and s.secret then s.secret=false stage(8)
+ elseif d==3 and (p==12 or p>=13 and p<=17 and s.torch) then stage(p+1)
+ elseif d==16 and p==13 then s.torch=true sync("button_light")
+ elseif d==7 and p>=21 and p<30 and s.bed then stage(p+1)
+ elseif d==8 and p==30 then stage(31)
+ elseif d==5 and p==32 then s.o[5]=true stage(33)
+ elseif d==5 and p==34 and not s.wash then s.wash=true s.o[5]=true s.o[10]=true sync("doorbathroom")
+ elseif d==6 and p==21 then s.o[6]=true sync("squeak_metal_gate_01")
+ else send({sound="door_indoor"},who) end
+end
+hook.add("KeyPress","use",function(p,k)
+ if p~=who or not save or (k~=IN_KEY.USE and k~=IN_KEY.ATTACK) or T()<lock or s.finish then return end
+ lock=T()+.45
+ local best,near=0,82
+ local function test(d,x,y,z)
+  local v=at(x,y,z)-p:getShootPos()
+  local len=v:getLength()
+  if len<near and p:getAimVector():dot(v:getNormalized())>.59 then best=d near=len end
+ end
+ for i,a in ipairs(doors) do if visible(string.format("door%02d",i)) then test(i,a[1],a[2],a[3]+110) end end
+ if visible("torch") then test(16,-561,-1369,11553) end
+ if best>0 then click(best) end
+end)
+local nextSpawn=0
+hook.add("think","route",function()
+ local now=T()
+ if who and #props<#batches and now>nextSpawn and prop.canSpawn() then
+  nextSpawn=now+.15
+  local ok,why=pcall(spawn,#props+1)
+  if not ok then nextSpawn=now+10 print("Collision "..(#props+1).." / "..tostring(why)) end
+ end
+ if not who or now<(nextTick or 0) then return end
+ nextTick=now+.05
+ if not who:isValid() or not who:isAlive() or who:inVehicle() then leave() return end
+ if not save then
+  if now-waitAt>900 then leave() return end
+  if not ready or #props<#batches then return end
+  if who:isNoclipped() then notice(who,"Turn noclip off and join again") leave() return end
+  save={pos=who:getPos(),ang=who:getEyeAngles(),walk=who:getWalkSpeed(),run=who:getRunSpeed(),jump=who:getJumpPower()}
+  s=initial() lock=now+21.2
+  pcall(function() who:setWalkSpeed(82) who:setRunSpeed(117) who:setJumpPower(0) end)
+  move(602,-1461,11434,-90) sync() return
+ end
+ local l=worldToLocal(who:getPos(),A(),origin,rot)
+ local x,y,z=l.x/.45,-l.y/.45,l.z/.45+11444
+ local p,t=s.p,now-s.t
+ local function near(a,b,r,h) return math.abs(x-a)<r and math.abs(y-b)<r and math.abs(z-(h or 11444))<230 end
+ if z<10900 or z>12200 then leave() return end
+ if p==-1 and t<21.2 then move(602,-1461,11434,-90) return end
+ if p==6 then
+  if t>=3.8 and t<10 and not s.art then s.art=true sync("bump_in_the_night")
+  elseif t>=10 and s.art then s.art=false sync("shadowl1") end
+ elseif p==16 and t>=3 and not s.broken then s.broken=true sync("cassertvwav") end
+ if not s.e2 and near(-618,-144,145) then
+  s.e2=now
+  if p==34 then s.o[5]=false stage(35) return end
+  sync(({[11]="blow",[19]="coeurstop",[18]="shadowl1"})[p])
+ end
+ if not s.e3 and near(-600,-890,145) then
+  s.e3=now
+  if p==21 then s.bed=true s.o[2]=true s.o[8]=true s.o[13]=true end
+  sync(({[15]="squat2",[16]="noise33",[21]="gloomhorizonwav"})[p])
+ end
+ if p>=22 and p<=30 and x>1110 and not s.e4 then
+  s.e4=now sync(({[24]="break_hollow_stereo",[27]="shadowl1",[30]="button_off"})[p])
+ end
+ if p==31 and near(776,-717,170) then stage(32)
+ elseif p==33 and near(-735,-1542,185) then stage(34)
+ elseif p==34 and s.wash then
+  if not s.bath and near(-1083,-746,152) then s.bath=now sync("eauquicoule")
+  elseif s.bath and not s.done then
+   if now-s.bath>=16 then s.done=true s.blood=false s.o[3]=true sync("key_unlocking_metal")
+   elseif now-s.bath>=5 and not s.blood then s.blood=true sync("veryscerynoise") end
+  end
+ elseif p==36 and near(-40,-1209,160,11329) then stage(37)
+ elseif p==37 then
+  if not s.finish and (x+40)^2+(y+5009)^2+(z-11115)^2<4000000 then s.finish=now s.from=y sync() end
+  if s.finish then
+   local f=now-s.finish
+   if f>=52 then leave() else move(-40,math.max(-4990,s.from-f*136),11112,90) end
+  end
+ end
+end)
+
+else
+local meta={{"base","a0",374.7,-139.67,131.39,16500},
+{"base","a0",617.54,20.26,69.43,16500},
+{"base","a0",400.15,65.86,64.91,16500},
+{"base","a0",317.87,72.1,64.91,16500},
+{"base","a0",402.04,121.25,55.08,16500},
+{"base","a0",259.47,163.04,58.14,16500},
+{"base","a0",242.18,197.82,59.86,16500},
+{"base","a0",142.57,218.09,-5.88,16500},
+{"base","a0",144.1,235.73,-15.86,16500},
+{"base","a0",156.36,247.47,9.14,16500},
+{"base","a0",142.28,274.58,35.62,16500},
+{"base","a0",-497.42,298.98,14.38,16500},
+{"base","a0",-57.45,332.67,-16.46,16500},
+{"base","a0",-57.21,406.22,-16.58,16500},
+{"base","a0",-33.73,545.65,56.61,16500},
+{"base","a0",-40.36,621.02,53.9,16500},
+{"base","a0",-332.95,657.84,60.03,16500},
+{"base","a0",-195.21,710.65,59.85,16500},
+{"base","a0",-204.34,722.75,59.72,16500},
+{"base","a0",-204.34,1174.13,-20.0,16500},
+{"base","a0",-25.72,2033.73,-117.2,4003},
+{"base","s00",-456.36,334.63,30.34,23},
+{"base","s01",635.9,-125.72,104.57,16500},
+{"base","s01",250.42,71.94,55.5,16500},
+{"base","s01",292.76,163.8,57.15,16500},
+{"base","s01",290.81,192.6,57.04,16500},
+{"base","s01",148.95,440.33,-14.59,16500},
+{"base","s01",-329.4,821.1,53.18,5190},
+{"base","s02",597.61,67.05,0.19,54},
+{"base","s03",165.92,144.94,0.7,16500},
+{"base","s03",-383.61,511.12,0.47,10025},
+{"base","s04",-18.0,129.65,110.7,32},
+{"base","s05",-349.34,445.28,37.41,11812},
+{"base","s06",96.81,246.15,-16.2,690},
+{"base","s07",-52.85,519.78,56.36,306},
+{"base","s10",-221.4,65.25,111.93,730},
+{"base","s11",213.3,1033.43,56.03,6456},
+{"base","s12",199.35,1034.32,-4.05,1322},
+{"base","s13",149.0,395.28,58.59,15729},
+{"base","s15",-247.05,641.65,30.61,6847},
+{"base","s17",153.33,176.63,95.9,6448},
+{"base","s18",641.49,183.32,56.95,9600},
+{"base","s21",61.2,322.65,-151.2,2},
+{"base","s22",137.7,1033.65,45.94,4070},
+{"base","s23",207.36,1032.28,56.29,13730},
+{"base","s24",779.85,90.9,119.7,30},
+{"torch","a0",-252.13,611.58,49.05,1940},
+{"man1","a0",288.08,45.03,40.44,14926},
+{"man2","a0",-33.89,462.26,40.67,10447},
+{"man3","a0",-1.52,995.55,39.64,12353},
+{"man4","a0",828.33,30.98,40.71,14925},
+{"man5","a0",605.6,103.63,40.5,14926},
+{"man6","a0",622.38,38.56,41.12,10447},
+{"man7","a0",460.2,34.4,35.74,10375},
+{"man8","a0",832.22,93.27,40.71,14925},
+{"man9","a0",-327.53,568.75,41.34,14926},
+{"man10","a0",1.49,655.02,39.64,12353},
+{"gone","a0",-155.4,110.82,55.26,16500},
+{"gone","a0",-216.9,166.83,1.69,16500},
+{"gone","a0",-178.87,105.27,54.83,14439},
+{"tvb","a0",-245.25,605.25,39.82,874},
+{"broken","a0",-245.94,605.25,38.2,754},
+{"roach","a0",355.33,636.1,-5.71,2916},
+{"bugs","a0",-50.06,178.74,51.17,5832},
+{"deadbath","a0",-545.64,287.45,11.7,1164},
+{"dead","a0",42.02,253.01,-145.35,1164},
+{"wash","a0",-327.17,322.63,52.3,12451},
+{"cachegone","a0",-16.41,14.91,27.4,16500},
+{"cachegone","a0",-20.45,19.32,32.21,416},
+{"art","a0",19.54,21.34,15.62,422},
+{"art2","a0",19.54,21.34,15.62,422},
+{"painting","a0",-232.41,322.74,71.1,422},
+{"cache","a0",4.46,5.39,108.0,3456},
+{"enddoors","a0",-229.38,108.22,-24.95,680},
+{"leaf","a0",0.0,0.0,0.0,200},
+{"ghost","a0",0.0,0.0,0.0,16500},
+{"ghost","a0",0.0,0.0,0.0,9964},
+{"head","a0",0.0,0.0,0.0,16500},
+{"head","a0",0.0,0.0,0.0,958},
+{"runner","a0",0.0,0.0,0.0,14670},
+{"clock0","a0",0.0,0.0,0.0,52},
+{"clock1","a0",0.0,0.0,0.0,52},
+{"clock2","a0",0.0,0.0,0.0,28},
+{"gone","s01",-137.93,118.28,49.32,10806},
+{"wash","s01",-318.09,347.25,50.4,7237},
+{"cachegone","s01",-16.65,15.48,37.04,4438},
+{"gone","s03",-29.25,185.82,0.24,5305},
+{"wash","s05",-331.43,359.48,28.68,9914},
+{"gone","s05",17.94,188.71,54.52,1964},
+{"gone","s08",-134.79,32.6,68.28,5400},
+{"gone","s09",-138.6,98.1,91.72,892},
+{"blade","s10",0.0,0.0,0.0,1372},
+{"gone","s11",-18.0,557.55,59.85,8},
+{"stairs","s11",-18.0,522.9,-15.75,35},
+{"wash","s11",-350.1,322.65,60.75,2},
+{"wallB","s11",-232.2,322.65,60.75,2},
+{"bedwindow","s11",-371.25,744.03,59.85,124},
+{"wallA","s11",387.9,129.15,60.75,2},
+{"window","s11",-16.65,-6.97,59.85,24},
+{"secret","s11",-16.65,0.54,56.67,83},
+{"beddoor","s11",-371.25,738.81,56.67,83},
+{"newA","s11",387.9,129.51,56.67,83},
+{"newB","s11",-231.84,322.65,56.67,83},
+{"gone","s12",-17.99,439.68,38.02,500},
+{"cachegone","s12",-17.08,14.83,20.26,447},
+{"gone","s13",-165.82,99.0,78.62,2040},
+{"gone","s14",-122.81,91.65,15.77,646},
+{"wash","s15",-319.2,315.44,18.4,6571},
+{"cachegone","s15",-37.99,19.0,16.57,6571},
+{"gone","s16",-207.84,96.29,76.93,3028},
+{"wash","s17",-320.74,328.92,74.58,2},
+{"curtain","s17",-372.26,751.57,65.4,12},
+{"gone","s18",-269.52,34.13,63.57,4800},
+{"curtain","s18",-369.48,729.02,56.95,4800},
+{"cachegone","s18",3.59,6.05,72.65,2400},
+{"gone","s19",-112.82,83.7,17.67,3221},
+{"wash","s20",-332.1,322.65,75.15,24},
+{"gone","s20",-120.67,87.18,16.85,346},
+{"secret","s22",-16.65,0.9,50.35,170},
+{"beddoor","s22",-371.25,738.45,50.35,170},
+{"newA","s22",387.9,129.15,50.35,170},
+{"newB","s22",-232.2,322.65,50.35,170},
+{"enddoors","s22",-233.31,109.34,-25.7,1700},
+{"gone","s23",-18.0,481.97,59.85,188},
+{"stairs","s23",-19.45,524.74,-17.03,883},
+{"wash","s23",-348.64,322.65,59.85,20},
+{"wallB","s23",75.47,255.89,59.62,30},
+{"bedwindow","s23",-371.25,742.57,59.85,128},
+{"wallA","s23",387.9,127.64,59.62,30},
+{"window","s23",-16.65,-5.42,59.85,90},
+{"secret","s23",-16.65,2.36,59.85,38},
+{"beddoor","s23",-371.25,736.99,59.85,38},
+{"newA","s23",387.9,127.69,59.85,38},
+{"newB","s23",-233.66,322.65,59.85,38},
+{"enddoors","s23",-231.17,108.22,-25.61,1760},
+{"leaf","s23",0.0,0.0,0.0,176}}
+local lamps={{"Lampe10_1468",-91.0,-2436.0,11108.0,{37},400.0},
+{"Lampe11",-91.0,-3040.0,11108.0,{37},400.0},
+{"Lampe12",-91.0,-3608.0,11108.0,{37},400.0},
+{"Lampe13",-91.0,-4148.0,11108.0,{37},400.0},
+{"Lampe14",-91.0,-4787.0,11108.0,{37},700.0},
+{"Lampe15_1108",-1071.0,-675.0,11444.0,{34,35},400.0},
+{"Lampe16_25877",771.0,-1261.0,11429.0,{-1},420.0},
+{"Lampe2",-92.0,-310.0,11444.0,{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,34,35,36},500},
+{"Lampe3",-110.0,-85.0,11444.0,{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,34,35,36},1000.0},
+{"Lampe4_2305",-546.0,-525.0,11444.0,{13,14,15,16,17,18,19,20,21,32,33,34},700.0},
+{"Lampe5_1220",-789.0,-2281.0,11444.0,{21},300.0},
+{"Lampe6",1783.0,-262.0,11444.0,{21,22,23,24,25,26,27,28,29,30},500},
+{"Lampe7",1758.0,570.0,11762.0,{21,22,23,24,25,26,27,28,29,30},450.0},
+{"Lampe8",1155.0,-243.0,11445.0,{21,22,23,24,25,26,27,28,29,30,36},750.0},
+{"Lampe9_912",-94.0,-1800.0,11108.0,{37},400.0},
+{"Lampe_527",-1146.0,-524.0,11108.0,{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,34,35,36},500},
+{"LampeMur2",44.0,-1584.0,11624.0,{21},300.0},
+{"LampeMur3",44.0,-1227.0,11624.0,{21},300.0},
+{"LampeMur4",44.0,-941.0,11624.0,{21,36,37},300.0},
+{"LampeMur5_537",44.0,-2246.0,11624.0,{21},300.0},
+{"LampeMur6",44.0,-2496.0,11624.0,{21},300.0},
+{"LampeMur_1346",44.0,-1947.0,11624.0,{21},300.0}}
+
+local RAW="https://raw.githubusercontent.com/Nogonergade/sounds/main/".."PRECIPICE/"
+local CACHE="precipice_tex_v1/"
+local images,mats={},{}
+local localSound=false
+local function readLocal(name)
+ local ok,body=pcall(file.read,name)
+ if ok then return body end
+end
+local function fetch(path)
+ for attempt=1,2 do
+  while not http.canRequest() do coroutine.yield() end
+  local done,body=false,nil
+  local ok=pcall(http.get,RAW..path,function(data,_,_,code)
+   if code==200 then body=data end
+   done=true
+  end,function() done=true end)
+  if not ok then return nil end
+  while not done do coroutine.yield() end
+  if body then return body end
+ end
+end
+local function prepareImage(k)
+ if images[k]~=nil then return end
+ local ok,m=pcall(material.load,"precipice_live/"..k)
+ if ok and m then mats[k]=m images[k]=false return end
+ local name=CACHE..k..".png"
+ local b=readLocal(name)
+ if not b then
+  b=fetch("textures/"..k..".png")
+  if b and string.sub(b,2,4)=="PNG" then
+   local written=pcall(function() file.createDir("precipice_tex_v1") file.write(name,b) end)
+   if not written then b=nil end
+  else b=nil end
+ end
+ images[k]=b and ("data/sf_filedata/"..name) or false
+end
+local active,playing,loaded,flat=false,false,false,false
+local parts,tracks,lampsOn={},{},{}
+local fan,beam,progress=nil,nil,0
+local egg=false
+local last,spin,fx=0,0,{}
+local warned=false
+local function mat(key)
+ if mats[key]~=nil then return mats[key] or nil end
+ local unlit=string.sub(key,1,2)=="u_"
+ local k=unlit and string.sub(key,3) or key
+ if images[k] then
+  local ok,m=pcall(material.createFromImage,images[k],unlit and "smooth mips" or "vertexlitgeneric smooth mips")
+  if ok and m then mats[key]=m return m end
+ end
+ for _,prefix in ipairs({"precipice_live/","precipice_sf/"}) do
+  local ok,m=pcall(material.load,prefix..key)
+  if ok and m then mats[key]=m return m end
+ end
+ if not warned then
+  print("PRECIPICE / missing materials/precipice_live/"..key..".vmt. Restart GMod and reload chip.")
+  warned=true
+ end
+ local ok,m=pcall(material.load,"models/debug/debugwhite")
+ mats[key]=ok and m or false
+ return mats[key] or nil
+end
+local function ready()
+ net.start("ready") net.send()
+end
+local function obj(i)
+ local name=string.format("precipice/%03d.obj",i)
+ local b=readLocal(name)
+ if i==1 then localSound=b~=nil end
+ b=b or readLocal(name..".dat")
+ if b then return b end
+ b=fetch("data/sf_filedata/"..name)
+ if b and string.sub(b,1,6)=="o part" then
+  pcall(function() file.createDir("precipice") file.write(name..".dat",b) end)
+  return b
+ end
+end
+local function place(r,m,d)
+ local k=r[1]
+ local pos=world(V(r[3],r[4],r[5]))
+ local yaw=rot.y
+ if d then
+  local q=doors[d]
+  local a=math.rad(q[4])
+  pos=at(q[1]-44*math.sin(a),q[2]+44*math.cos(a),q[3]+104)
+  yaw=yaw-q[4]
+  k=string.format("door%02d",d)
+ elseif k=="blade" then pos=at(-492,-145,11710)
+ elseif k:sub(1,5)=="clock" then pos=at(-40,-285.9,11690) end
+ local h=hologram.create(pos,A(0,yaw,0),"models/hunter/blocks/cube025x025x025.mdl")
+ h:setNoDraw(true) h:setMesh(m) h:setMeshMaterial(mat(r[2]))
+ local item={h=h,k=k,key=r[2],d=d,yaw=yaw,open=0,flat=false}
+ parts[#parts+1]=item
+ if k=="blade" then fan=h end
+end
+local worker=coroutine.wrap(function()
+ prepareImage("title") coroutine.yield()
+ prepareImage("credits") coroutine.yield()
+ for i,r in ipairs(meta) do
+  prepareImage(r[2]) coroutine.yield()
+  local body=obj(i)
+  if not body then error("Missing OBJ "..i.." / check local files, GitHub push and HTTP permission") end
+  local m=mesh.createFromObj(body,true).part
+  if r[1]=="leaf" then
+   for d=1,#doors do place(r,m,d) coroutine.yield() end
+  else place(r,m) end
+  progress=i
+  if i%20==0 then print("PRECIPICE "..i.." / "..#meta) end
+  coroutine.yield()
+ end
+ loaded=true pcall(enableHud,nil,true) ready()
+end)
+-- A slot remains charged from dispatch through stop, including retired requests.
+local cap,used=16,0
+local wanted,waiting,played,retryAt={},{},{},{}
+local fadeStart
+local plan={
+ [-1]={"anxiety"},[0]={"machine_industrial_fan"},[1]={"zombie_hoodoo"},
+ [6]={"bump_in_the_night","shadowl1"},[7]={"gate_metal"},
+ [10]={"giant"},[11]={"blow"},[13]={"dark_walk","button_light"},
+ [15]={"squat2"},[16]={"noise33","cassertvwav"},[18]={"shadowl1"},
+ [19]={"coeurstop","heartwave"},[21]={"gloomhorizonwav","squeak_metal_gate_01"},
+ [24]={"break_hollow_stereo"},[25]={"bump_in_the_night"},[27]={"shadowl1"},
+ [30]={"button_off"},[32]={"hungrymonster"},
+ [34]={"veryscerynoise","eauquicoule","doorbathroom","key_unlocking_metal"},
+ [35]={"floating_cities"},[37]={"coeurstop","coeur1","floating_cities"}
+}
+local quiet={machine_industrial_fan=1,anxiety=1,door_indoor=2,dooropening02_audio=2,
+ button_light=2,doorbathroom=2,cleinoeilpt=1,eauquicoule=2,floating_cities=3}
+local function rank(name) return quiet[name] or 4 end
+local function free(r)
+ if r.freed then return end
+ r.freed=true used=used-1
+ if tracks[r.name]==r then tracks[r.name]=nil end
+ if r.a and r.a:isValid() then r.a:stop() end
+end
+local function retire(r)
+ if not r then return end
+ if tracks[r.name]==r then tracks[r.name]=nil end
+ r.retired=true
+ if not r.pending then free(r) end
+end
+local function clear()
+ playing=false active=false
+ for _,r in ipairs(parts) do r.h:setNoDraw(true) r.show=false end
+ for _,r in pairs(tracks) do retire(r) end
+ wanted,waiting,played,retryAt={},{},{},{}
+ fadeStart=nil fx={} flat=false egg=false
+ if beam then beam:remove() beam=nil end
+ pcall(enableHud,nil,false)
+end
+local function available()
+ return math.min(cap-used,bass.soundsLeft())
+end
+local function room(priority)
+ local reserve=priority==4 and 0 or priority==3 and 1 or 2
+ while available()<=reserve do
+  local victim
+  for _,r in pairs(tracks) do
+   if not r.pending and r.priority<priority and (not victim or r.priority<victim.priority) then victim=r end
+  end
+  if not victim then return false end
+  retire(victim)
+ end
+ return true
+end
+local function start(r)
+ local a=r.a
+ if not a or not a:isValid() then free(r) return end
+ a:setVolume(r.vol)
+ a:setLooping(r.loop or false)
+ if r.offset or r.started then a:setTime(r.offset or 0) end
+ if r.name=="zombie_hoodoo" then a:setPitch(.98) end
+ a:play() r.started=true
+end
+local function loadChannel(name,request)
+ local priority=request and rank(name) or 0
+ if not room(priority) then return false end
+ local r={name=name,priority=priority,pending=true}
+ if request then r.vol=request.vol r.loop=request.loop r.offset=request.offset end
+ tracks[name]=r used=used+1
+ local function receive(a)
+  r.pending=false r.a=a
+  if r.retired or not playing or tracks[name]~=r then free(r) return end
+  if not a then free(r) retryAt[name]=T()+8 return end
+  if r.vol then start(r) elseif not wanted[name] then free(r) end
+ end
+ local path="sound/precipice_live/"..name..".ogg"
+ local ok
+ local found,exists=pcall(file.existsInGame,path)
+ if found and exists or not found and localSound then ok=pcall(bass.loadFile,path,"noplay noblock",receive)
+ else ok=pcall(bass.loadURL,RAW..path,"noplay noblock",receive) end
+ if not ok and r.pending then r.pending=false free(r) retryAt[name]=T()+8 end
+ return true
+end
+local function play(name,vol,loop,offset)
+ if not playing or not name or string.find(name,"foot",1,true) then return end
+ played[name]=true
+ local r=tracks[name]
+ if r and r.a and not r.a:isValid() then free(r) r=nil end
+ if r then
+  r.vol=vol or .45 r.loop=loop r.offset=offset r.priority=rank(name)
+  if not r.pending then start(r) end
+ else
+  local q={vol=vol or .45,loop=loop,offset=offset,deadline=T()+2}
+  if not loadChannel(name,q) then waiting[name]=q end
+ end
+end
+local function volume(name,v)
+ local r=tracks[name]
+ if v<=0 then waiting[name]=nil retire(r) return end
+ if waiting[name] then waiting[name].vol=v end
+ if r and r.vol then
+  r.vol=math.min(v,1)
+  if r.a and r.a:isValid() then r.a:setVolume(r.vol) end
+ end
+end
+local function schedule(p)
+ wanted={dooropening02_audio=true,door_indoor=true}
+ played={}
+ local function include(n)
+  for _,name in ipairs(plan[n] or {}) do wanted[name]=true end
+ end
+ include(p) include(p+1)
+ if p==35 then fadeStart=T() elseif p~=36 then fadeStart=nil end
+ local carry={
+  machine_industrial_fan=p>=0 and p<=20,
+  zombie_hoodoo=p>=1 and p<=3,dark_walk=p==13 or p==14,
+  gloomhorizonwav=p>=21 and p<25,bump_in_the_night=p>=25 and p<=27,
+  hungrymonster=p==32 or p==33,floating_cities=p==35 or p==36,
+  door_indoor=true,dooropening02_audio=true,cleinoeilpt=true
+ }
+ for name,r in pairs(tracks) do
+  if r.vol then
+   if not carry[name] then retire(r) else played[name]=true end
+  elseif not wanted[name] then retire(r) end
+ end
+ for name in pairs(waiting) do if not carry[name] then waiting[name]=nil end end
+end
+local function pump(now)
+ for _,r in pairs(tracks) do
+  if r.a and (not r.a:isValid() or r.started and r.a:isStopped()) then free(r) end
+ end
+ for level=4,1,-1 do
+  for name,q in pairs(waiting) do
+   if now>q.deadline then waiting[name]=nil
+   elseif rank(name)==level then
+    if not loadChannel(name,q) then return end
+    waiting[name]=nil
+   end
+  end
+ end
+ if available()<=2 then return end
+ local best
+ for name in pairs(wanted) do
+  if not played[name] and not tracks[name] and (retryAt[name] or 0)<=now and (not best or rank(name)>rank(best)) then best=name end
+ end
+ if best then loadChannel(best) end
+end
+local function cue(p)
+ schedule(p) fx={}
+ if p==-1 then play("anxiety",.4,true)
+ elseif p==0 then volume("anxiety",0) play("machine_industrial_fan",.08,true)
+ elseif p==1 then play("zombie_hoodoo",.45,true)
+ elseif p==2 then volume("zombie_hoodoo",.9)
+ elseif p==13 then play("dark_walk",.45,true)
+ elseif p==19 then play("heartwave")
+ elseif p==21 then volume("machine_industrial_fan",0)
+ elseif p==25 then volume("gloomhorizonwav",0)
+ elseif p==34 then volume("hungrymonster",0)
+ elseif p==35 then play("floating_cities",.55)
+ elseif p==37 then play("coeur1",.3,true) end
+end
+local function hint()
+ local p=s.p
+ print("P"..p.." / "..(p==-1 and "Entrance" or p==7 and (s.secret and "Window" or "East door") or
+ p==13 and not s.torch and "Pick up the flashlight" or p>=12 and p<18 and "Bedroom entrance" or
+ p==21 and not s.bed and "Bedroom corridor" or p>=21 and p<30 and "East upstairs" or
+ p==30 and "Return to east entrance" or p==31 and "New passage" or p==32 and "Bedroom door" or
+ p==33 and "Inside bedroom" or p==34 and (s.done and "Living room" or s.wash and "Bathroom" or "Bedroom door") or
+ p>=36 and "Down the stairs" or "Lower exit"))
+end
+net.receive("pc",function()
+ local a=net.readTable()
+ if a.msg then print(a.msg) end
+ if a.stop then clear() return end
+ if a.load then
+  active=true
+  local perms={"mesh","material.load","hologram.create","enablehud","light.create","bass.play2D","file.read","file.write","file.existsInGame","material.imagecreate","http.get","bass.loadFile","bass.loadURL"}
+  pcall(setupPermissionRequest,perms,"PRECIPICE / OBJ, materials, HUD, light, sound",true)
+  pcall(enableHud,nil,true)
+  print("PRECIPICE / Loading. If permission is required, use E on the chip.")
+  if loaded then ready() end
+ end
+ if a.state then
+  local changed=not playing or s.p~=a.state.p
+  s=a.state playing=true
+  if changed then cue(s.p) end
+ end
+ if a.sound then play(a.sound) end
+ if a.cmd=="!hint" then hint() end
+ if a.cmd=="!texture" then flat=not flat print(flat and "Unlit texture" or "Lit texture") end
+end)
+local function once(key,t,when,name,loop,offset)
+ if not fx[key] and t>=when then fx[key]=true play(name,.48,loop,offset) end
+end
+local function soundscape(p,t,now,pos)
+ pump(now)
+ if fadeStart and now-fadeStart>30 then volume("floating_cities",.55*(40-now+fadeStart)/10) end
+ if p==3 then volume("zombie_hoodoo",.9*(1-t/5))
+ elseif p==10 then once("g",t,3,"giant")
+ elseif p==14 then volume("dark_walk",.45*(1-t/5))
+ elseif p==25 then once("b",t,1.5,"bump_in_the_night",true)
+ elseif p==27 then volume("bump_in_the_night",.48*(1-t/10))
+ elseif p==32 or p==33 then
+  once("h",t,.5,"hungrymonster",true)
+  volume("hungrymonster",math.max(.04,1-(pos-at(776,-950,11444)):getLength()/580))
+
+ elseif p==37 and s.finish then
+  local f=now-s.finish
+  once("m",f,10,"floating_cities",false,55)
+  once("stop",f,15,"coeurstop")
+  volume("coeur1",.68*math.min(1,(17-f)/7))
+ end
+ if now-s.start<70 and not egg and os.date("%H%M")=="2359" then egg=true play("cleinoeilpt",.05) end
+end
+local function animate(p,t,now,dt)
+ local reverse=p>=5 and p<9
+ spin=(spin+dt*(reverse and -90 or 90))%360
+ if fan then fan:setAngles(A(0,rot.y+spin,0)) end
+ local clock=os.date("*t")
+ local hands={clock.hour*30+clock.min/2,clock.min*6,clock.sec*6}
+ for _,r in ipairs(parts) do
+  local k,h=r.k,r.h
+  local on=visible(k) or false
+  if r.d then
+   local a=math.max(0,math.min(1,r.open+(s.o[r.d] and 1 or -1)*dt*2))
+   if a~=r.open then r.open=a h:setAngles(A(0,r.yaw+92*a,0)) end
+  elseif k=="ghost" then
+   on=p==-1 and t>8 and t<11 or p==7 and t<5 or p==16 and t>2 and t<4 or p==21 and t<3 or p==27 and s.e4 and now-s.e4<2 or false
+   if on then
+    local v=p==-1 and at(635,-1200,11444) or p==16 and at(-600,-606,11444) or p==27 and at(1550,-147,11444) or at(-1090,-445,11108)
+    h:setPos(v) h:setAngles(A(0,rot.y+90,0))
+   end
+  elseif k=="head" then
+   on=p==6 and t>=10 and t<13 or (p==9 or p==13 or p==14 or p==15 or p==18) and t>1 and t<1.65
+   if on then h:setPos(player():getEyePos()+player():getAimVector()*43) h:setAngles(A(0,player():getEyeAngles().y+180,0)) end
+  elseif k=="runner" then
+   on=p==24 and s.e4 and now-s.e4<2 or false
+   if on then h:setPos(at(1650-(now-s.e4)*300,-150,11444)) end
+  elseif k:sub(1,5)=="clock" then
+   local index=tonumber(k:sub(6))+1
+   h:setAngles(A(0,rot.y,p>=10 and p<35 and (now*30*index)%360 or hands[index]))
+  end
+  if r.show~=on then h:setNoDraw(not on) r.show=on end
+  if r.flat~=flat then h:setMeshMaterial(mat((flat and "u_" or "")..r.key)) r.flat=flat end
+ end
+end
+local function lighting(p,t,now,pos)
+ local dark=p==6 and t>4 and t<10 or p==7 and t<5 or p==30 and s.e4 and now-s.e4<3
+ local flicker=p==6 and t>2 and t<4 or p==10 and t>3 and t<8 or p==15 and s.e3 and now-s.e3<3 or p==20 or p==28 and t>1 and not s.e4
+ local red=p==16 or p==20 or p==21 or p==34
+ local intensity=dark and .04 or flicker and math.random()^2*3 or 1.45
+ local count=0
+ for _,v in ipairs(lamps) do
+  local enabled=false
+  for _,n in ipairs(v[5]) do if n==p then enabled=true break end end
+  if enabled then
+   local q=at(v[2],v[3],v[4]+(v[1]:find("Mur") and 0 or 195))
+   if (q-pos):getLength()<540 and count<7 then
+    count=count+1
+    if not lampsOn[count] then lampsOn[count]=light.create(q,200,1,Color(255,220,186)) end
+    local l=lampsOn[count]
+    l:setPos(q) l:setSize(v[6]*.45) l:setDieTime(.15) l:setDecay(0)
+    l:setBrightness(intensity) l:setColor(red and Color(255,29,14) or Color(255,222,193)) l:draw()
+   end
+  end
+ end
+end
+local function torch()
+ if not s.torch or s.p>=32 and s.p<=34 or s.finish then
+  if beam then beam:remove() beam=nil end
+  return
+ end
+ if not beam then
+  beam=light.createProjected() beam:setTexture("effects/flashlight001")
+  beam:setFOV(62) beam:setFarZ(690) beam:setBrightness(2.1) beam:setEnableShadows(true)
+ end
+ beam:setAngles(player():getEyeAngles()) beam:setPos(player():getEyePos()) beam:update()
+end
+local retry=0
+hook.add("think","visuals",function()
+ if not active then return end
+ local now=T()
+ if not loaded then
+  if now<retry then return end
+  if not hasPermission("mesh") or not hasPermission("material.load") or not hasPermission("hologram.create") then retry=now+1 return end
+  if cpuAverage()<cpuMax()*.72 then
+   local untilTime=timer.systime()+math.min(.003,cpuMax()*.6)
+   repeat worker() until loaded or timer.systime()>=untilTime
+  end
+  return
+ end
+ if not playing then return end
+ pcall(torch)
+ if now-last<.04 then return end
+ local dt=math.min(.15,now-last) last=now
+ local p,t,pos=s.p,now-s.t,player():getPos()
+ animate(p,t,now,dt)
+ pcall(lighting,p,t,now,pos)
+ soundscape(p,t,now,pos)
+end)
+hook.add("DrawHUD","screen",function()
+ if not active then return end
+ local w,h=render.getGameResolution()
+ local function tint(a,r,g,b)
+  render.setRGBA(r or 0,g or 0,b or 0,math.min(255,math.max(0,a)))
+  render.drawRect(0,0,w,h)
+ end
+ if not playing then
+  render.setRGBA(245,240,226,255)
+  render.drawSimpleText(w/2,h*.72,"PRECIPICE   /   "..progress.." of "..#meta,1,1)
+  return
+ end
+ local t=T()-s.t
+ if s.p==-1 then tint(255*(1-t/8)+math.max(0,1-math.abs(t-11))*230)
+ elseif s.p==6 and t>=4 and t<10 then tint(218)
+ elseif s.p==11 and s.e2 and T()-s.e2<.7 then tint(160,255,255,255)
+ elseif s.blood then tint(88,140,0,0)
+ elseif s.p==30 and s.e4 and T()-s.e4<3 then tint(240)
+ elseif s.p<37 then tint(255-t*740) end
+ if s.finish then
+  local f=T()-s.finish
+  tint((f-10)*255/7)
+  if f>=20 then
+   render.setMaterial(mat(f<35 and "u_title" or "u_credits"))
+   render.setRGBA(255,255,255,255)
+   render.drawTexturedRect(0,0,w,h) render.setMaterial()
+  end
+ elseif s.p~=37 then
+  render.setRGBA(250,246,228,209) render.drawRect(w/2-1,h/2-1,3,3)
+ end
+end)
+
+end
