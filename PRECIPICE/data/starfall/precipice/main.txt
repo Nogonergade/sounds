@@ -549,15 +549,30 @@ hook.add("removed","exit",leave)
 net.receive("ready",function(_,ply)
  if who==ply then ready=true end
 end)
+local function canMovePlayer(target,sender)
+ local ok,reason=hasPermission("player.setPos",target)
+ if ok then return true end
+ local msg="player.setPos ["..owner():getName().." -> "..target:getName().."] "..tostring(reason or "Denied by server")
+ notice(sender,msg)
+ if sender~=owner() then notice(owner(),msg) end
+ return false
+end
 local function joinName(txt)
  if string.sub(txt,1,5)~="!join" then return end
  local i,j=6,#txt
  while i<=j and string.byte(txt,i)<=32 do i=i+1 end
  if i==6 then return end
  while j>i and string.byte(txt,j)<=32 do j=j-1 end
- if j-i<2 or string.byte(txt,i)~=34 or string.byte(txt,j)~=34 then return end
- local name=string.sub(txt,i+1,j-1)
- if not string.find(name,'"',1,true) then return name end
+ if i>j then return end
+ local q=string.byte(txt,i)
+ if q==34 or q==39 then
+  if j-i<2 or string.byte(txt,j)~=q then return end
+  if string.find(txt,string.sub(txt,i,i),i+1,true)~=j then return end
+  i=i+1 j=j-1
+ elseif string.byte(txt,j)==34 or string.byte(txt,j)==39 then return end
+ while i<=j and string.byte(txt,i)<=32 do i=i+1 end
+ while j>=i and string.byte(txt,j)<=32 do j=j-1 end
+ if i<=j then return string.sub(txt,i,j) end
 end
 hook.add("PlayerSay","seat",function(p,txt)
  local name=joinName(txt)
@@ -576,7 +591,7 @@ hook.add("PlayerSay","seat",function(p,txt)
   if duplicate then notice(p,"Multiple matches. Use the full nickname.") return end
   if p~=owner() and p~=target then notice(p,"You can only join yourself") return end
   if not hasPermission("prop.createCustom") or not hasPermission("prop.create") then notice(p,"Missing prop.createCustom or prop.create") return end
-  if not hasPermission("player.setPos",target) then notice(p,"Missing player.setPos") return end
+  if not canMovePlayer(target,p) then return end
   who=target waitAt=T() lock=0
   send({load=true,built=#props/#batches},who)
  elseif txt=="!leave" and who and (p==owner() or p==who) then leave()
@@ -665,6 +680,7 @@ hook.add("think","route",function()
    notice(who,"Collision unavailable on "..bad.." props. Check server protection before joining.")
    leave() return
   end
+  if not canMovePlayer(who,who) then leave() return end
   primeAt=nil verifyAt=now+2
   save={pos=who:getPos(),ang=who:getEyeAngles(),walk=who:getWalkSpeed(),run=who:getRunSpeed(),jump=who:getJumpPower()}
   s=initial() lock=now+21.2
