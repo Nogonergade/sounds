@@ -468,7 +468,9 @@ local batches={{"base",{-41,-4066,11403},
 {"door15",{-516,-717,11554},
 {{-521,-763,11444,-511,-671,11664}}}}
 
+local lobby,startAt,quitAt,restartAt
 local who,save,ready,waitAt,lock,nextTick
+local INTRO=21.2
 local props={}
 local primeAt,verifyAt,manualAt=nil,nil,0
 local function send(msg,target)
@@ -532,14 +534,19 @@ local function move(x,y,z,yaw)
  who:setPos(at(x,y,z))
  pcall(function() who:setEyeAngles(A(0,rot.y+yaw,0)) end)
 end
+-- Let the server sync owner HUD transitions outside the client script's chat context.
+local ownerHud=false
 local function leave()
  if who and who:isValid() then
   if save then
    pcall(function() if who:isAlive() then who:setPos(save.pos) who:setEyeAngles(save.ang) end end)
-   pcall(function() who:setWalkSpeed(save.walk) who:setRunSpeed(save.run) who:setJumpPower(save.jump) end)
+   pcall(function() who:setWalkSpeed(save.walk) who:setRunSpeed(save.run) who:setJumpPower(save.jump) who:setSlowWalkSpeed(save.slow) end)
   end
   send({stop=true},who)
+  if ownerHud then pcall(enableHud,who,false) end
  end
+ ownerHud=false
+ lobby,startAt,quitAt,restartAt=nil,nil,nil,nil
  who,save,ready=nil,nil,nil
  primeAt,verifyAt,manualAt=nil,nil,0
  s=initial()
@@ -548,6 +555,15 @@ end
 hook.add("removed","exit",leave)
 net.receive("ready",function(_,ply)
  if who==ply then ready=true end
+end)
+net.receive("ui_play",function(_,ply)
+ if ply==who and lobby and not startAt and not quitAt then startAt=T()+5 end
+end)
+net.receive("ui_quit",function(_,ply)
+ if ply==who and lobby and not startAt and not quitAt then quitAt=T()+3.5 end
+end)
+net.receive("ui_restart",function(_,ply)
+ if ply==who and save and not restartAt then restartAt=T()+5 end
 end)
 local function canMovePlayer(target,sender)
  local ok,reason=hasPermission("player.setPos",target)
@@ -593,6 +609,7 @@ hook.add("PlayerSay","seat",function(p,txt)
   if not hasPermission("prop.createCustom") or not hasPermission("prop.create") then notice(p,"Missing prop.createCustom or prop.create") return end
   if not canMovePlayer(target,p) then return end
   who=target waitAt=T() lock=0
+  if who==owner() then ownerHud=pcall(enableHud,who,true) end
   send({load=true,built=#props/#batches},who)
  elseif txt=="!leave" and who and (p==owner() or p==who) then leave()
  elseif txt=="!collision" and save and (p==who or p==owner()) and T()>=manualAt then
@@ -601,7 +618,7 @@ hook.add("PlayerSay","seat",function(p,txt)
   verifyAt=T()+1
   notice(p,"Collision refresh / "..#props)
  elseif txt=="!status" then notice(p,"Props "..#props.."/"..#batches.." | "..(who and who:getName() or "Free").." | P"..s.p)
- elseif p==who and (txt=="!texture" or txt=="!hint") then send({cmd=txt},who) end
+ elseif p==who and (txt=="!texture" or txt=="!hint" or txt=="!menu") then send({cmd=txt},who) end
 end)
 local function stage(n)
  if s.art then s.art=false end
@@ -630,12 +647,12 @@ local function click(d)
  elseif d==7 and p>=21 and p<30 and s.bed then stage(p+1)
  elseif d==8 and p==30 then stage(31)
  elseif d==5 and p==32 then s.o[5]=true stage(33)
- elseif d==5 and p==34 and not s.wash then s.wash=true s.o[5]=true s.o[10]=true sync("doorbathroom")
- elseif d==6 and p==21 then s.o[6]=true sync("squeak_metal_gate_01")
+ elseif d==5 and p==34 and not s.washAt then s.washAt=T() s.o[5]=true s.o[10]=true sync("doorbathroom")
+ elseif (d==2 or d==6) and p==21 then s.walker=T() s.o[d]=true sync("squeak_metal_gate_01")
  else send({sound="door_indoor"},who) end
 end
 hook.add("KeyPress","use",function(p,k)
- if p~=who or not save or (k~=IN_KEY.USE and k~=IN_KEY.ATTACK) or T()<lock or s.finish then return end
+ if p~=who or restartAt or not save or (k~=IN_KEY.USE and k~=IN_KEY.ATTACK) or T()<lock or s.finish then return end
  lock=T()+.45
  local best,near=0,82
  local function test(d,x,y,z)
@@ -644,7 +661,10 @@ hook.add("KeyPress","use",function(p,k)
   if len<near and p:getAimVector():dot(v:getNormalized())>.59 then best=d near=len end
  end
  for i,a in ipairs(doors) do if visible(string.format("door%02d",i)) then test(i,a[1],a[2],a[3]+110) end end
- if visible("torch") then test(16,-561,-1369,11553) end
+ if visible("torch") then
+  local v=at(-561,-1369,11553)-p:getShootPos()
+  if v:getLength()<=100 and p:getAimVector():dot(v:getNormalized())>.80 then best=16 end
+ end
  if best>0 then click(best) end
 end)
 local nextSpawn,lastBuild=0,0
@@ -659,7 +679,19 @@ hook.add("think","route",function()
  if not who or now<(nextTick or 0) then return end
  nextTick=now+.05
  if not who:isValid() or not who:isAlive() or who:inVehicle() then leave() return end
+ if restartAt then
+  if now>=restartAt then
+   local target=who
+   leave()
+   who=target waitAt=now lock=0
+   if who==owner() then ownerHud=pcall(enableHud,who,true) end
+   send({load=true,built=1},who)
+  end
+  return
+ end
  if not save then
+  if quitAt and now>=quitAt then leave() return end
+  if lobby and (not startAt or now<startAt) and now-waitAt<900 then return end
   if now-waitAt>900 then leave() return end
   if not ready or #props<#batches then return end
   if who:isNoclipped() then notice(who,"Turn noclip off and join again") leave() return end
@@ -681,10 +713,16 @@ hook.add("think","route",function()
    leave() return
   end
   if not canMovePlayer(who,who) then leave() return end
+  if not lobby then
+   lobby=true waitAt=now send({menu=true},who) return
+  end
+  lobby,startAt=nil,nil
   primeAt=nil verifyAt=now+2
-  save={pos=who:getPos(),ang=who:getEyeAngles(),walk=who:getWalkSpeed(),run=who:getRunSpeed(),jump=who:getJumpPower()}
-  s=initial() lock=now+21.2
-  pcall(function() who:setWalkSpeed(82) who:setRunSpeed(117) who:setJumpPower(0) end)
+  save={pos=who:getPos(),ang=who:getEyeAngles(),walk=who:getWalkSpeed(),run=who:getRunSpeed(),jump=who:getJumpPower(),slow=who:getSlowWalkSpeed(),intro=true}
+  s=initial() lock=s.t+INTRO
+  -- Teleport only once. Repeated SetPos conflicts with client prediction and gravity.
+  pcall(function() who:setWalkSpeed(.01) who:setRunSpeed(.01) who:setJumpPower(0) who:setSlowWalkSpeed(.01) end)
+  pcall(function() who:addVelocity(who:getVelocity()*-1) end)
   move(602,-1461,11434,-90) sync() return
  end
  if verifyAt and now>=verifyAt then
@@ -700,41 +738,62 @@ hook.add("think","route",function()
  local p,t=s.p,now-s.t
  local function near(a,b,r,h) return math.abs(x-a)<r and math.abs(y-b)<r and math.abs(z-(h or 11444))<230 end
  if z<10900 or z>12200 then leave() return end
- if p==-1 and t<21.2 then move(602,-1461,11434,-90) return end
+ if save.intro then
+  if t<INTRO then return end
+  save.intro=false
+  pcall(function() who:setWalkSpeed(82) who:setRunSpeed(117) who:setSlowWalkSpeed(save.slow) end)
+ end
  if p==6 then
   if t>=3.8 and t<10 and not s.art then s.art=true sync("bump_in_the_night")
-  elseif t>=10 and s.art then s.art=false sync("shadowl1") end
+  elseif t>=10 and s.art then s.art=false sync() end
  elseif p==16 and t>=3 and not s.broken then s.broken=true sync("cassertvwav") end
- if not s.e2 and near(-618,-144,145) then
+ local function inside(a,b,c,dx,dy,dz)
+  -- Capsule centre and radius in UE coordinates at 0.45 Source units per cm.
+  return math.abs(x-a)<dx+35 and math.abs(y-b)<dy+35 and math.abs(z+80-c)<dz+80
+ end
+ if not s.e2 and inside(-618,-144,11476,80,80,32) then
   s.e2=now
   if p==34 then s.o[5]=false stage(35) return end
   sync(({[11]="blow",[19]="coeurstop",[18]="shadowl1"})[p])
  end
- if not s.e3 and near(-600,-890,145) then
+ if not s.e3 and inside(-600,-890,11557,70.84,15,110) then
   s.e3=now
   if p==21 then s.bed=true s.o[2]=true s.o[8]=true s.o[13]=true end
   sync(({[15]="squat2",[16]="noise33",[21]="gloomhorizonwav"})[p])
  end
- if p>=22 and p<=30 and x>1110 and not s.e4 then
-  s.e4=now sync(({[24]="break_hollow_stereo",[27]="shadowl1",[30]="button_off"})[p])
+ if p>=22 and p<=30 and inside(1227,-146,11545,20,130,100) and not s.e4 then
+  s.e4=now sync(({[30]="button_off"})[p])
  end
- if p==31 and near(776,-717,170) then stage(32)
- elseif p==33 and near(-735,-1542,185) then stage(34)
- elseif p==34 and s.wash then
-  if not s.bath and near(-1083,-746,152) then s.bath=now sync("eauquicoule")
+ if p==31 and inside(776,-717,11563,10,50,120) then stage(32)
+ elseif p==33 and inside(-735,-1542,11565,61.761,50.456,114.916) then stage(34)
+ elseif p==34 and s.washAt then
+  if not s.wash and now-s.washAt>=1.9 then s.wash=true sync() end
+  if not s.bath and inside(-1083,-746,11577,24.396,100,120) then s.bath=now sync("eauquicoule")
   elseif s.bath and not s.done then
    if now-s.bath>=16 then s.done=true s.blood=false s.o[3]=true sync("key_unlocking_metal")
-   elseif now-s.bath>=5 and not s.blood then s.blood=true sync("veryscerynoise") end
+   elseif now-s.bath>=11.9 and s.blood then s.blood=false s.vanished=true sync()
+   elseif now-s.bath>=5.4 and not s.blood and not s.vanished then s.blood=true sync("veryscerynoise") end
   end
- elseif p==36 and near(-40,-1209,160,11329) then stage(37)
+ elseif p==36 and inside(-40,-1209,11329,93.75,32,32) then stage(37)
  elseif p==37 then
-  if not s.finish and (x+40)^2+(y+5009)^2+(z-11115)^2<4000000 then s.finish=now s.from=y sync() end
+  if not s.finish and (x+40)^2+(y+5009)^2+(z-11115)^2<4000000 then s.finish=now s.from=y
+   pcall(function() who:setWalkSpeed(.01) who:setRunSpeed(.01) who:setSlowWalkSpeed(.01) end)
+   sync() end
   if s.finish then
    local f=now-s.finish
-   if f>=52 then leave() else move(-40,math.max(-4990,s.from-f*136),11112,90) end
+   if f>=52 then restartAt=now
+   elseif f<17 then
+    local dist=math.sqrt((x+40)^2+(y+5009)^2+(z-11115)^2)/3500
+    local speed=math.max(0,120-((1-dist)*7)^3)
+    local dt=math.min(.15,now-(s.prev or now)) s.prev=now
+    if dt>0 then pcall(function() who:addVelocity(world(V(0,speed*.45,0))-origin-who:getVelocity()+V(0,0,who:getVelocity().z)) end) end
+   end
   end
  end
 end)
+
+
+
 
 else
 local meta={{"base","a0",374.7,-139.67,131.39,16500},
@@ -920,7 +979,8 @@ end
 local pendingImages={}
 local function queueImage(k)
  if images[k]~=nil or pendingImages[k] then return end
- local ok,m=pcall(material.load,"precipice_live/"..k)
+ local ok,m=false,nil
+ if k:sub(1,4)~="ui1_" then ok,m=pcall(material.load,"precipice_live/"..k) end
  if ok and m then mats[k]=m images[k]=false return end
  local name=CACHE..k..".png"
  local b=readLocal(name)
@@ -951,6 +1011,11 @@ local function prepareImage(k)
  end
  images[k]=false
 end
+local menu,ui=nil,{}
+local function cursorOff()
+ if menu and menu.cursor then pcall(input.enableCursor,false) menu.cursor=false end
+end
+hook.add("removed","cursor",cursorOff)
 local active,playing,loaded,flat=false,false,false,false
 local parts,tracks,lampsOn={},{},{}
 local fan,beam,progress=nil,nil,0
@@ -1016,6 +1081,7 @@ local function bakeMaterial(key)
  return bakedMaterials[key] or nil
 end
 local doorZones={4,5,6,9,11,7,15,8,14,2,3,5,11,13,6}
+local stands,stock
 local function place(r,m,d,zone,painted)
 
  local k=r[1]
@@ -1029,6 +1095,10 @@ local function place(r,m,d,zone,painted)
   k=string.format("door%02d",d)
  elseif k=="blade" then pos=at(-492,-145,11710)
  elseif k:sub(1,5)=="clock" then pos=at(-40,-285.9,11690) end
+ local idx=stock[6] and tonumber(k:match("^man(%d+)$"))
+ if idx then
+  local stand=stands[idx] pos=at(stand[1],stand[2],stand[3]) yaw=rot.y-stand[4]
+ end
  local h=hologram.create(pos,A(0,yaw,0),"models/hunter/blocks/cube025x025x025.mdl")
  local surface=painted and bakeMaterial(r[2]) or nil
  h:setNoDraw(true) h:setMesh(m)
@@ -1036,7 +1106,7 @@ local function place(r,m,d,zone,painted)
  h:suppressEngineLighting(true)
  if not zone or zone==0 then zone=10 end
  if d then zone=doorZones[d] end
- local item={h=h,k=k,surface=surface,baked=surface~=nil,zone=zone,key=r[2],d=d,yaw=yaw,open=0,flat=false}
+ local item={stand=idx,h=h,k=k,surface=surface,baked=surface~=nil,zone=zone,key=r[2],d=d,yaw=yaw,open=0,flat=false}
  parts[#parts+1]=item
  if k=="blade" then fan=h end
 end
@@ -1146,6 +1216,10 @@ end
 local function unpackMesh(b,j,i)
  local v,t=u16(b,j+2),u16(b,j+4)
  if u16(b,j)~=i or t~=meta[i][6] or v<1 or j+5+34*v+6*t>#b then return nil,j end
+ local idx=tonumber(meta[i][1]:match("^man(%d+)$"))
+ if idx and stock[6] then
+  return {{stock[stands[idx][5]],({8,6,6,14,14,14,8,14,11,3})[idx],true}},j+6+34*v+6*t
+ end
  local points,verts={},{}
  j=j+6
  for k=1,v do
@@ -1164,6 +1238,212 @@ local function unpackMesh(b,j,i)
  coroutine.yield()
  return buildSurfaces(points,verts,i),j
 end
+local rigs,actors={},{}
+local function signed(b,j)
+ local x=u16(b,j)
+ return x>32767 and x-65536 or x
+end
+stands={{645,-103,11444,129.6,1},{-81,-1030,11444,-158.401,3},{-7,-2209,11444,50.406,6},{1845,-67,11445,-64.802,2},{1341,-232,11445,79.183,4},{1382,-79,11445,129.6,3},{1018,-78,11445,111.597,5},{1845,-205,11445,65.603,2},{-726,-1259,11446,-154.801,1},{0,-1459,11444,136.8,6}}
+stock={}
+local function loadPoses()
+ local path="precipice/poses1.dat"
+ local b=readLocal(path)
+ if not b or #b~=1030256 then
+  b=fetch("data/sf_filedata/"..path)
+  if not b or #b~=1030256 then return end
+  pcall(function() file.createDir("precipice") file.write(path,b) end)
+ end
+ if b:sub(1,4)~="POS1" then return end
+ local j=5
+ for id=0,6 do
+  local n,t=u16(b,j),u16(b,j+2)
+  if n>8200 or t>15000 then return end
+  j=j+4
+  local points,tri={},{}
+  for i=1,n do
+   local x,y,z=byte(b,j+6,j+8)
+   points[i]={pos=V(signed(b,j)/256,signed(b,j+2)/256,signed(b,j+4)/256),
+    normal=V(((x+128)%256-128)/120,((y+128)%256-128)/120,((z+128)%256-128)/120),
+    u=u16(b,j+9)/65535,v=u16(b,j+11)/65535,color=greys[100]}
+   j=j+13
+   if i%180==0 then coroutine.yield() end
+  end
+  for i=1,t*3 do
+   tri[i]=points[u16(b,j)] j=j+2
+   if i%600==0 then coroutine.yield() end
+  end
+  stock[id]=mesh.createFromTable(tri,true)
+  coroutine.yield()
+ end
+end
+local function poseIndex(r,p,now)
+ local i=r.stand
+ if p<22 then
+  if i==9 and s.torch then return r.choice end
+  return stands[i][5]
+ end
+ local u=s.e4 and now-s.e4 or -1
+ if p==24 and i==8 and u>=.5 and u<.9 then return 0 end
+ if p>=25 then
+  if i==4 or i==5 or i==6 and p~=29 or i==7 and (p<30 or u>=1.2) or i==8 and p>=29 or i==9 and p>=33 then return 0 end
+ end
+ return r.choice
+end
+
+
+local projected={}
+local function loadMarks()
+ local path="precipice/decals1.dat"
+ local b=readLocal(path)
+ if not b or #b~=413000 then
+  b=fetch("data/sf_filedata/"..path)
+  if not b or #b~=413000 then return end
+  pcall(function() file.createDir("precipice") file.write(path,b) end)
+ end
+ if b:sub(1,4)~="DEC1" then return end
+ local j=5
+ for id=0,7 do
+  local n=u16(b,j) j=j+2
+  if n%3~=0 or n>24000 or n/3>mesh.trianglesLeft() then return end
+  local vertices={}
+  for l=1,n do
+   vertices[l]={pos=V(signed(b,j)/32,signed(b,j+2)/32,signed(b,j+4)/32),normal=V(0,0,1),
+    color=greys[255],u=u16(b,j+6)/32767,v=u16(b,j+8)/32767}
+   j=j+10
+   if l%200==0 then coroutine.yield() end
+  end
+  projected[id]={mesh.createFromTable(vertices,true),n/3}
+  coroutine.yield()
+ end
+end
+local function waterPlane(x,y,z,a,b)
+ local dx=T()*.026
+ local function uv(i,j)
+  local p=at(x+i*a,y+j*b,z)
+  return {p.x,p.y,p.z,dx+(i+1)*.42,dx*.67+(j+1)*.42}
+ end
+ render.draw3DQuadUV(uv(-1,-1),uv(1,-1),uv(1,1),uv(-1,1))
+end
+hook.add("PostDrawOpaqueRenderables","stains",function(depth,sky)
+ if not playing or menu or depth or sky or not projected[0] then return end
+ render.pushMatrix(Matrix(rot,origin))
+ for id=0,7 do
+  local m=ui["d"..id]
+  local piece=projected[id]
+  if m and piece and (id<6 or s.blood) and piece[2]<mesh.trianglesLeftRender() then
+   render.setMaterial(m)
+   if id==4 or id==7 then
+    render.overrideBlend(true,BLEND.ZERO,BLEND.ONE_MINUS_SRC_COLOR,BLENDFUNC.ADD)
+    render.setColorModulation(.2,.93,.94)
+   else
+    render.overrideBlend(true,BLEND.SRC_ALPHA,BLEND.ONE_MINUS_SRC_ALPHA,BLENDFUNC.ADD)
+    render.setColorModulation(.36,.33,.3)
+   end
+   piece[1]:draw()
+  end
+ end
+ render.popMatrix()
+ render.overrideBlend(false)
+ render.setColorModulation(1,1,1)
+ if ui.d8 and (s.blood or s.p>=31) then
+  render.setMaterial(ui.d8)
+  render.overrideBlend(true,BLEND.DST_COLOR,BLEND.ONE,BLENDFUNC.ADD)
+  render.setRGBA(170,20,9,255)
+  if s.blood then waterPlane(-1172,-747,11496,39.45,81.13) end
+  if s.p>=31 then waterPlane(143,-717,11121,287.86,80.8) end
+  render.overrideBlend(false)
+ end
+end)
+
+
+local function loadRig()
+ if not mesh.createEmptySkinned or not mesh.writeBoneData then return end
+ local path="precipice/rig1.dat"
+ local b=readLocal(path)
+ if not b or #b~=1821536 then
+  b=fetch("data/sf_filedata/"..path)
+  if not b or #b~=1821536 then return end
+  pcall(function() file.createDir("precipice") file.write(path,b) end)
+ end
+ if b:sub(1,4)~="RIG1" then return end
+ local j=5
+ for id=1,4 do
+  local n,t,bones,nc=u16(b,j),u16(b,j+2),byte(b,j+4),byte(b,j+5)
+  if bones>53 or bones<1 or t>5000 or n>10000 or nc>6 or mesh.trianglesLeft()<t then return end
+  local rig={chunks={},clips={},bones=bones,b=b}
+  j=j+6
+  local v={}
+  for i=1,n do
+   local x,y,z=byte(b,j+6,j+8)
+   local a,c,w=byte(b,j+13,j+15)
+   if a<1 or a>bones or c<1 or c>bones then return end
+   v[i]={V(signed(b,j)/256,signed(b,j+2)/256,signed(b,j+4)/256),
+    V(((x+128)%256-128)/120,((y+128)%256-128)/120,((z+128)%256-128)/120),u16(b,j+9)/65535,u16(b,j+11)/65535,a,c,w/255}
+   j=j+16
+   if i%130==0 then coroutine.yield() end
+  end
+  for first=1,t,400 do
+   local size=math.min(400,t-first+1)
+   local m=mesh.createEmptySkinned()
+   mesh.generate(m,MATERIAL.TRIANGLES,size,function()
+    for l=1,size*3 do
+     local pt=v[u16(b,j)] j=j+2
+     mesh.writePosition(pt[1]) mesh.writeNormal(pt[2]) mesh.writeUV(0,pt[3],pt[4])
+     mesh.writeColor(255,255,255,255)
+     mesh.writeBoneData(0,pt[5],pt[7]) mesh.writeBoneData(1,pt[6],1-pt[7])
+     mesh.advanceVertex()
+    end
+   end)
+   rig.chunks[#rig.chunks+1]={m,m:setupBoneMatrices(bones)}
+   coroutine.yield("wait")
+  end
+  for l=1,nc do
+   local frames,rate=u16(b,j),u16(b,j+2)
+   if frames<2 or frames>700 then return end
+   rig.clips[l]={j+4,frames-1,rate*.3}
+   j=j+4+frames*bones*24
+  end
+  rigs[id]=rig
+ end
+end
+local function drawActor(a)
+ local rig=rigs[a[1]]
+ if not rig then return end
+ local clip=rig.clips[a[2]+1]
+ if not clip then return end
+ local frame=math.floor((a[3]+T()-a.time)*clip[3]*(a[10] or 1))%clip[2]
+ local j=clip[1]+frame*rig.bones*24
+ local b=rig.b
+ local trans=Matrix(A(a[11] or 0,rot.y-a[7]+(a[1]==1 and 90 or 0),a[9] or 0),at(a[4],a[5],a[6]))
+ local scale=(a[8] or 1)*(a[1]==1 and 1.1 or 1)
+ if a[1]==4 then trans:rotate(A(-90,0,0)) end
+ trans:scale(V(scale,scale,scale))
+ local function val(o) return signed(b,j+o)/16000 end
+ for l=1,rig.bones do
+  local a1,a2,a3,a4=val(0),val(2),val(4),signed(b,j+6)/64
+  local b1,b2,b3,b4=val(8),val(10),val(12),signed(b,j+14)/64
+  local c1,c2,c3,c4=val(16),val(18),val(20),signed(b,j+22)/64
+  for _,chunk in ipairs(rig.chunks) do
+   chunk[2][l]:setUnpacked(a1,a2,a3,a4,b1,b2,b3,b4,c1,c2,c3,c4,0,0,0,1)
+  end
+  j=j+24
+ end
+ render.pushMatrix(trans)
+ for _,chunk in ipairs(rig.chunks) do chunk[1]:draw() end
+ render.popMatrix()
+end
+hook.add("PostDrawOpaqueRenderables","actors",function(depth,sky)
+ if depth or sky or not playing or menu or #actors==0 or not rigs[1] then return end
+ if mesh.trianglesLeftRender()<5000*#actors then return end
+ render.setMaterial(bakeMaterial("a0") or mat("u_a0"))
+ local c=actors.tint or Color(60,55,48)
+ render.setColorModulation(c.r/255,c.g/255,c.b/255)
+ for _,a in ipairs(actors) do drawActor(a) end
+ render.setColorModulation(1,1,1)
+end)
+
+
+local makeCone,slices
 local worker=coroutine.wrap(function()
  requestPack(1)
  prepareImage("title")
@@ -1172,6 +1452,16 @@ local worker=coroutine.wrap(function()
  if ok then loadingLogo=logo end
  coroutine.yield()
  prepareBake() coroutine.yield()
+ loadPoses() coroutine.yield()
+ for _,k in ipairs({"home","credits","back","line","confirm","hand","point","d0","d1","d2","d3","d4","d5","d6","d7","d8"}) do
+  local key="ui1_"..k
+  prepareImage(key)
+  if images[key] then
+   local ok,m=pcall(material.createFromImage,images[key],"smooth mips")
+   if ok then ui[k]=m end
+  end
+  coroutine.yield()
+ end
  local n,buf,j=0,nil,5
  for i,r in ipairs(meta) do
   if i==first[n+1] then
@@ -1190,6 +1480,10 @@ local worker=coroutine.wrap(function()
    m,j=unpackMesh(buf,j,i)
    if not m then buf=nil end
   end
+  if not m and stock[6] then
+   local idx=tonumber(r[1]:match("^man(%d+)$"))
+   if idx then m={{stock[stands[idx][5]],10,true}} end
+  end
   if not m then
    local body=obj(i)
    if not body then error("Missing OBJ "..i.." / check local files, GitHub push and HTTP permission") end
@@ -1206,7 +1500,12 @@ local worker=coroutine.wrap(function()
   coroutine.yield()
  end
  bake=nil
- loaded=true pcall(enableHud,nil,true) ready()
+ if mesh.createEmptySkinned then
+  local ok,why=pcall(loadRig)
+  if not ok or not rigs[4] then print("PRECIPICE / skeletal mesh fallback "..tostring(why or "rig1.dat")) end
+ end
+ if mesh.trianglesLeftRender then makeCone() loadMarks() end
+ loaded=true ready()
 end)
 -- A slot remains charged from dispatch through stop, including retired requests.
 local cap,used=16,0
@@ -1214,15 +1513,15 @@ local audioDir="precipice_audio_v1/"
 local wanted,waiting,played,retryAt={},{},{},{}
 local fadeStart
 local plan={
- [-1]={"anxiety"},[0]={"machine_industrial_fan"},[1]={"zombie_hoodoo"},
+ [-1]={"anxiety","heartwave"},[0]={"machine_industrial_fan"},[1]={"zombie_hoodoo"},
  [6]={"bump_in_the_night","shadowl1"},[7]={"gate_metal"},
  [10]={"giant"},[11]={"blow"},[13]={"dark_walk","button_light"},
- [15]={"squat2"},[16]={"noise33","cassertvwav"},[18]={"shadowl1"},
+ [15]={"squat2"},[16]={"insect_beehive_swarm","noise33","cassertvwav"},[18]={"shadowl1"},
  [19]={"coeurstop","heartwave"},[21]={"gloomhorizonwav","squeak_metal_gate_01"},
- [24]={"break_hollow_stereo"},[25]={"bump_in_the_night"},[27]={"shadowl1"},
+ [24]={"metalfragment","shootinforest","break_hollow_stereo"},[25]={"bump_in_the_night"},[27]={"shadowl1"},
  [30]={"button_off"},[32]={"hungrymonster"},
- [34]={"veryscerynoise","eauquicoule","doorbathroom","key_unlocking_metal"},
- [35]={"floating_cities"},[37]={"coeurstop","coeur1","floating_cities"}
+ [34]={"bump_in_the_night","veryscerynoise","eauquicoule","doorbathroom","key_unlocking_metal"},
+ [35]={"floating_cities"},[37]={"coeurstop","heart1sec","floating_cities"}
 }
 local quiet={machine_industrial_fan=1,anxiety=1,door_indoor=2,dooropening02_audio=2,
  button_light=2,doorbathroom=2,cleinoeilpt=1,eauquicoule=2,floating_cities=3}
@@ -1240,13 +1539,13 @@ local function retire(r)
  if not r.pending then free(r) end
 end
 local function clear()
+ cursorOff() menu=nil
  playing=false active=false
  for _,r in ipairs(parts) do r.h:setNoDraw(true) r.show=false end
  for _,r in pairs(tracks) do retire(r) end
  wanted,waiting,played,retryAt={},{},{},{}
  fadeStart=nil fx={} flat=false egg=false
  if beam then beam:remove() beam=nil end
- pcall(enableHud,nil,false)
 end
 local function available()
  return math.min(cap-used,bass.soundsLeft())
@@ -1269,7 +1568,7 @@ local function start(r)
  a:setVolume(r.vol)
  a:setLooping(r.loop or false)
  if r.offset or r.started then a:setTime(r.offset or 0) end
- if r.name=="zombie_hoodoo" then a:setPitch(.98) end
+ if r.name=="bump_in_the_night" and s and s.p==6 then a:setPitch(.95) elseif r.name=="zombie_hoodoo" then a:setPitch(.98) elseif r.name=="coeurstop" and s and s.p==37 then a:setPitch(.8) end
  a:play() r.started=true
 end
 local function loadChannel(name,request)
@@ -1280,7 +1579,7 @@ local function loadChannel(name,request)
  tracks[name]=r used=used+1
  local function receive(a)
   r.pending=false r.a=a
-  if r.retired or not playing or tracks[name]~=r then free(r) return end
+  if r.retired or (not playing and not menu) or tracks[name]~=r then free(r) return end
   if not a then free(r) retryAt[name]=T()+8 return end
   if r.vol then start(r) elseif not wanted[name] then free(r) end
  end
@@ -1288,7 +1587,7 @@ local function loadChannel(name,request)
  local flags="noplay noblock"
  local cached=audioDir..name..".ogg"
  local function permitted()
-  if r.retired or tracks[name]~=r or not playing or bass.soundsLeft()<1 then receive(nil) return false end
+  if r.retired or tracks[name]~=r or (not playing and not menu) or bass.soundsLeft()<1 then receive(nil) return false end
   return true
  end
  local function stream()
@@ -1318,7 +1617,7 @@ local function loadChannel(name,request)
  return true
 end
 local function play(name,vol,loop,offset)
- if not playing or not name or string.find(name,"foot",1,true) then return end
+ if (not playing and not menu) or not name or string.find(name,"foot",1,true) then return end
  played[name]=true
  local r=tracks[name]
  if r and r.a and not r.a:isValid() then free(r) r=nil end
@@ -1383,7 +1682,7 @@ local function pump(now)
 end
 local function cue(p)
  schedule(p) fx={}
- if p==-1 then play("anxiety",.4,true)
+ if p==-1 then play("anxiety",.7,true)
  elseif p==0 then volume("anxiety",0) play("machine_industrial_fan",.08,true)
  elseif p==1 then play("zombie_hoodoo",.45,true)
  elseif p==2 then volume("zombie_hoodoo",.9)
@@ -1393,7 +1692,7 @@ local function cue(p)
  elseif p==25 then volume("gloomhorizonwav",0)
  elseif p==34 then volume("hungrymonster",0)
  elseif p==35 then play("floating_cities",.55)
- elseif p==37 then play("coeur1",.3,true) end
+ elseif p==37 then play("heart1sec",.8,false) fx.pulse=T()+.9 end
 end
 local function hint()
  local p=s.p
@@ -1404,6 +1703,96 @@ local function hint()
  p==33 and "Inside bedroom" or p==34 and (s.done and "Living room" or s.wash and "Bathroom" or "Bedroom door") or
  p>=36 and "Down the stairs" or "Lower exit"))
 end
+local buttons={
+ home={{80,70.8,261.6,67.333,"play"},{76.8,402.4,158.8,59.6,"quit"},{76,572,171.2,57.6,"credits"}},
+ credits={{600,1016,685,42,"home"}},
+ confirm={{480,592,170,94,"restart"},{1200,596,170,94,"resume"}}
+}
+local function front(page)
+ menu={page=page,born=T(),down=true}
+ if page=="home" then
+  wanted={floating_cities=true,button_off=true,button_plastic=true,beep=true,anxiety=true}
+  play("floating_cities",.001)
+ end
+end
+hook.add("InputPressed","returnmenu",function(key)
+ if key==KEY.P and playing and not menu and not s.finish then front("confirm") end
+end)
+hook.add("HUDShouldDraw","native",function(key)
+ if active and (playing or menu) and (key=="CHudHealth" or key=="CHudBattery" or key=="CHudAmmo" or key=="CHudSecondaryAmmo" or key=="CHudCrosshair") then return false end
+end)
+hook.add("CalcViewModelView","hands",function(_,_,_,_,pos,ang)
+ if playing then return pos-V(0,0,512),ang end
+end)
+local function choose(id)
+ if id=="credits" or id=="home" then menu.page=id menu.hover=nil return end
+ cursorOff()
+ if id=="resume" then menu=nil return end
+ menu.action=id menu.fade=T()
+ net.start("ui_"..id) net.send()
+end
+local function showMenu(w,h)
+ local m=menu
+ local scale=math.min(w/1920,h/1080)
+ local ox,oy=(w-scale*1920)/2,(h-scale*1080)/2
+ local function rect(x,y,a,b) render.drawRect(ox+x*scale,oy+y*scale,a*scale,b*scale) end
+ local fade=m.fade and math.min(1,(T()-m.fade)/5) or 0
+ local function picture(k,x,y,a,b,r,g,c,alpha)
+  if not ui[k] then return false end
+  render.setMaterial(ui[k])
+  render.setRGBA(r or 255,g or 255,c or 255,alpha or 255)
+  render.drawTexturedRect(ox+x*scale,oy+y*scale,a*scale,b*scale)
+  render.setMaterial()
+  return true
+ end
+ render.setRGBA(0,0,0,255) render.drawRect(0,0,w,h)
+ local home=m.page=="home"
+ local art=picture(m.page,0,0,1920,1080)
+ if home then
+  render.setRGBA(5,4,5,255) rect(65,166,345,205)
+  if not art then render.setRGBA(255,255,255,255) render.drawSimpleText(w*.5,h*.77,"PRECIPICE",1,1) end
+ end
+ if m.fade then
+  render.setRGBA(0,0,0,255*fade) render.drawRect(0,0,w,h)
+  return
+ end
+ if hasPermission("input.enablecursor") and hasPermission("input") and (not m.cursor or not input.getCursorVisible()) then m.cursor=pcall(input.enableCursor,true) end
+ if not m.cursor or not hasPermission("input") then
+  render.setRGBA(255,255,255,255) render.drawSimpleText(w*.5,h*.7,"Allow Input and Enable Cursor on the chip",1,1)
+  return
+ end
+ local x,y=input.getCursorPos()
+ x,y=(x-ox)/scale,(y-oy)/scale
+ local down=input.isMouseDown(MOUSE.LEFT)
+ local hit
+ for _,b in ipairs(buttons[m.page]) do
+  local px,py,bw,bh,id=b[1],b[2],b[3],b[4],b[5]
+  local over=x>=px and x<=px+bw and y>=py and y<=py+bh
+  if over then hit=id end
+  local label=not art
+  if id=="home" then label=not picture("back",px,py,bw,bh,over and 255 or 198,over and 255 or 0,over and 255 or 29,down and over and 128 or 179) end
+  if label then
+   render.setRGBA(255,255,255,255)
+   render.drawSimpleText(ox+(px+bw/2)*scale,oy+(py+bh/2)*scale,({play="Lancer le jeu",quit="Quitter",credits="Credits",home="Revenir au menu",restart="Oui",resume="Non"})[id],1,1)
+  end
+  if over and id~="home" then
+   if not picture("line",px,py,bw,bh,255,255,255,down and 102 or 255) then render.setRGBA(255,255,255,200) rect(px,py+bh-3,bw,2) end
+  end
+ end
+ if hit~=m.hover then
+  m.hover=hit
+  if hit then play(math.random(2)==1 and "button_off" or "button_plastic",.7) end
+ end
+ if down and not m.down then
+  m.pressed=hit
+  if hit then play("beep",1) end
+ elseif not down and m.down then
+  local pressed=m.pressed m.pressed=nil
+  if hit and hit==pressed then choose(hit) end
+ end
+ m.down=down
+end
+
 net.receive("pc",function()
  local a=net.readTable()
  if a.msg then print(a.msg) end
@@ -1412,19 +1801,31 @@ net.receive("pc",function()
  if a.checked then checkStep=1 end
  if a.load then
   active=true checkStep=0 completeUntil=0
-  local perms={"mesh","material.load","material.create","hologram.create","enablehud","light.create","bass.play2D","file.read","file.write","file.exists","file.existsInGame","material.imagecreate","http.get","bass.loadFile","bass.loadURL"}
+  local perms={"render.calcviewmodelview","render.calcview","input","input.enablecursor","mesh","material.load","material.create","hologram.create","render.hud","light.create","bass.play2D","file.read","file.write","file.exists","file.existsInGame","material.imagecreate","http.get","bass.loadFile","bass.loadURL"}
   pcall(setupPermissionRequest,perms,"PRECIPICE / OBJ, materials, HUD, light, sound",true)
-  pcall(enableHud,nil,true)
-  print("PRECIPICE / Loading. If permission is required, use E on the chip.")
+  if not hasPermission("render.hud") or not hasPermission("material.imagecreate") or not hasPermission("input.enablecursor") then
+   print("PRECIPICE / Press E on the chip to allow HUD, cursor, images and audio.")
+  end
   if loaded then ready() end
  end
+ if a.menu and active and loaded and not playing and not menu then
+  completeUntil=T()+.48 front("home")
+ end
+ if a.cmd=="!menu" and playing and not menu and not s.finish then front("confirm") end
  if a.state then
-  if not playing then completeUntil=T()+.48 end
+  if not playing then cursorOff() menu=nil actors={} completeUntil=0 end
   local changed=not playing or s.p~=a.state.p
   s=a.state playing=true
   if changed then cue(s.p) end
  end
- if a.sound then play(a.sound) end
+ if a.sound then
+  if a.sound=="door_indoor" then
+   play("door_metal_hatch_01",.35) play("door",.35) play("key_unlocking_metal",.7)
+  elseif a.sound=="gloomhorizonwav" then play("gloomhorizonwav",.6) play("blow",.8)
+  elseif a.sound=="cassertvwav" then play("cassertvwav") play("shadowl1") fx.tv=T()+7
+  elseif a.sound=="veryscerynoise" then play("veryscerynoise",.3) play("hungrymonster",.9,true)
+  else play(a.sound) end
+ end
  if a.cmd=="!hint" then hint() end
  if a.cmd=="!texture" then flat=not flat print(flat and "Unlit texture" or "Lit texture") end
 end)
@@ -1434,8 +1835,16 @@ end
 local function soundscape(p,t,now,pos)
  pump(now)
  if fadeStart and now-fadeStart>30 then volume("floating_cities",.55*(40-now+fadeStart)/10) end
- if p==3 then volume("zombie_hoodoo",.9*(1-t/5))
- elseif p==10 then once("g",t,3,"giant")
+ if p==-1 then
+  if not fx.heartbeat and t>=8 then fx.heartbeat=true play("heartwave",.3) end
+  if t>=10 and t<12.2 then volume("heartwave",.3*(12-t)/2) end
+ elseif p==3 then volume("zombie_hoodoo",.9*(1-t/5))
+ elseif p==6 and t>=10 then volume("bump_in_the_night",.45*(15-t)/5)
+ elseif p==10 and t>=3 and not fx.g then fx.g=true play("giant",.48,true)
+ elseif p==16 and fx.tv and now>=fx.tv then fx.tv=nil play("shadowl1",.9)
+ elseif p==34 and s.bath and now-s.bath>=13.1 then
+  volume("hungrymonster",.9*(1-(now-s.bath-13.1)/12))
+ elseif p==35 and t<5 then volume("floating_cities",.55*t/5)
  elseif p==14 then volume("dark_walk",.45*(1-t/5))
  elseif p==25 then once("b",t,1.5,"bump_in_the_night",true)
  elseif p==27 then volume("bump_in_the_night",.48*(1-t/10))
@@ -1443,17 +1852,477 @@ local function soundscape(p,t,now,pos)
   once("h",t,.5,"hungrymonster",true)
   volume("hungrymonster",math.max(.04,1-(pos-at(776,-950,11444)):getLength()/580))
 
- elseif p==37 and s.finish then
-  local f=now-s.finish
+ elseif p==37 then
+  local distance=(pos-at(-40,-5009,11115)):getLength()/1575
+  if now>=(fx.pulse or 0) and (not s.finish or now-s.finish<10) then
+   play("heart1sec",.8,false) fx.pulse=now+math.max(.2,1.9-distance)
+  end
+  local heart=tracks.heart1sec
+  if heart and heart.a and heart.a:isValid() then heart.a:setPitch(math.min(2,distance+.2)) end
+  local f=s.finish and now-s.finish or 0
   once("m",f,10,"floating_cities",false,55)
-  once("stop",f,15,"coeurstop")
-  volume("coeur1",.68*math.min(1,(17-f)/7))
+  if f>10 then volume("floating_cities",math.min(1,(f-10)/10)) end
+  once("stop",f,15,"coeurstop",false,5)
+  volume("heart1sec",math.max(0,1.9-distance)*math.min(1,(17-f)/7))
  end
  if now-s.start<70 and not egg and os.date("%H%M")=="2359" then egg=true play("cleinoeilpt",.05) end
 end
+local rise={{701.673,-1421.452,11445.682,23.936,-93.881,-84.136},
+{701.543,-1421.162,11445.691,23.961,-94.098,-84.116},
+{701.421,-1420.879,11445.701,23.982,-94.294,-84.102},
+{701.288,-1420.582,11445.688,24.01,-94.547,-84.139},
+{701.162,-1420.289,11445.691,24.029,-94.767,-84.144},
+{701.045,-1420.005,11445.691,24.054,-94.968,-84.149},
+{700.921,-1419.713,11445.684,24.095,-95.19,-84.167},
+{700.806,-1419.416,11445.666,24.176,-95.379,-84.182},
+{700.688,-1419.103,11445.63,24.294,-95.575,-84.211},
+{700.578,-1418.796,11445.598,24.422,-95.756,-84.237},
+{700.447,-1418.48,11445.558,24.533,-95.989,-84.275},
+{700.319,-1418.194,11445.558,24.557,-96.196,-84.279},
+{700.198,-1417.92,11445.568,24.56,-96.381,-84.281},
+{700.074,-1417.647,11445.57,24.567,-96.579,-84.298},
+{699.949,-1417.373,11445.58,24.571,-96.768,-84.303},
+{699.839,-1417.105,11445.581,24.593,-96.925,-84.315},
+{699.709,-1416.817,11445.569,24.661,-97.119,-84.32},
+{699.569,-1416.518,11445.553,24.768,-97.319,-84.299},
+{699.416,-1416.197,11445.514,24.917,-97.554,-84.3},
+{699.253,-1415.869,11445.464,25.098,-97.803,-84.301},
+{699.075,-1415.536,11445.415,25.297,-98.085,-84.308},
+{698.862,-1415.185,11445.363,25.512,-98.426,-84.304},
+{698.643,-1414.828,11445.304,25.752,-98.749,-84.25},
+{698.422,-1414.462,11445.264,26.005,-99.054,-84.162},
+{698.136,-1414.022,11445.146,26.369,-99.526,-84.162},
+{697.812,-1413.577,11445.01,26.807,-100.097,-84.18},
+{697.474,-1413.163,11444.902,27.229,-100.631,-84.109},
+{697.149,-1412.765,11444.813,27.554,-101.152,-84.07},
+{696.803,-1412.362,11444.788,27.727,-101.715,-84.004},
+{696.417,-1411.962,11444.834,27.872,-102.226,-83.741},
+{695.994,-1411.519,11444.79,28.206,-102.808,-83.534},
+{695.517,-1411.046,11444.651,28.72,-103.541,-83.395},
+{695.026,-1410.586,11444.538,29.223,-104.253,-83.166},
+{694.534,-1410.145,11444.48,29.645,-104.891,-82.851},
+{694.004,-1409.703,11444.458,29.97,-105.588,-82.549},
+{693.465,-1409.273,11444.47,30.224,-106.303,-82.229},
+{692.888,-1408.856,11444.492,30.461,-107.025,-81.817},
+{692.327,-1408.444,11444.513,30.739,-107.692,-81.403},
+{691.825,-1408.039,11444.502,31.142,-108.354,-81.162},
+{691.332,-1407.641,11444.48,31.574,-109.053,-80.977},
+{690.878,-1407.281,11444.504,31.893,-109.545,-80.606},
+{690.403,-1406.949,11444.577,32.093,-109.999,-80.16},
+{689.875,-1406.623,11444.713,32.249,-110.461,-79.608},
+{689.4,-1406.328,11444.86,32.416,-110.766,-78.948},
+{688.96,-1406.04,11444.998,32.589,-110.989,-78.302},
+{688.596,-1405.745,11445.185,32.771,-111.153,-77.767},
+{688.262,-1405.466,11445.39,32.889,-111.391,-77.372},
+{687.989,-1405.202,11445.554,33.004,-111.531,-77.019},
+{687.684,-1404.952,11445.621,33.255,-111.697,-76.637},
+{687.388,-1404.718,11445.776,33.484,-111.727,-76.08},
+{687.059,-1404.506,11446.001,33.655,-111.716,-75.36},
+{686.783,-1404.286,11446.199,33.803,-111.67,-74.743},
+{686.479,-1404.062,11446.372,33.94,-111.717,-74.169},
+{686.222,-1403.832,11446.527,34.051,-111.787,-73.737},
+{686.052,-1403.632,11446.673,34.17,-111.8,-73.447},
+{685.949,-1403.441,11446.812,34.234,-111.798,-73.291},
+{685.843,-1403.246,11446.96,34.283,-111.752,-73.075},
+{685.737,-1403.057,11447.148,34.198,-111.76,-72.896},
+{685.567,-1402.886,11447.383,34.018,-111.862,-72.706},
+{685.399,-1402.721,11447.624,33.853,-112.038,-72.61},
+{685.247,-1402.563,11447.862,33.673,-112.268,-72.617},
+{685.115,-1402.422,11448.115,33.463,-112.419,-72.564},
+{684.944,-1402.279,11448.412,33.274,-112.479,-72.317},
+{684.752,-1402.109,11448.684,33.166,-112.557,-72.09},
+{684.612,-1401.903,11448.877,33.113,-112.639,-72.077},
+{684.287,-1401.707,11449.069,33.24,-112.68,-71.486},
+{684.159,-1401.513,11449.207,33.297,-112.628,-71.312},
+{683.863,-1401.352,11449.376,33.337,-112.725,-70.883},
+{683.801,-1401.158,11449.48,33.382,-112.629,-70.882},
+{683.544,-1400.966,11449.575,33.461,-112.674,-70.523},
+{683.482,-1400.748,11449.69,33.435,-112.532,-70.467},
+{683.124,-1400.522,11449.806,33.518,-112.693,-70.072},
+{682.761,-1400.277,11449.851,33.652,-112.953,-69.828},
+{682.434,-1400.013,11449.859,33.86,-113.227,-69.705},
+{682.085,-1399.748,11449.844,34.092,-113.571,-69.61},
+{681.658,-1399.496,11449.807,34.368,-114.044,-69.52},
+{681.207,-1399.242,11449.71,34.739,-114.569,-69.46},
+{680.788,-1398.996,11449.643,35.038,-115.108,-69.485},
+{680.408,-1398.755,11449.564,35.351,-115.604,-69.566},
+{680.033,-1398.528,11449.516,35.602,-116.072,-69.642},
+{679.707,-1398.286,11449.461,35.842,-116.48,-69.793},
+{679.394,-1398.04,11449.458,35.988,-116.814,-69.869},
+{679.102,-1397.782,11449.456,36.121,-117.125,-69.949},
+{678.799,-1397.511,11449.487,36.222,-117.365,-69.93},
+{678.519,-1397.199,11449.448,36.418,-117.662,-70.078},
+{678.255,-1396.883,11449.482,36.565,-117.966,-70.238},
+{677.91,-1396.559,11449.531,36.667,-118.463,-70.44},
+{677.473,-1396.251,11449.626,36.783,-119.032,-70.482},
+{676.964,-1395.961,11449.769,36.877,-119.659,-70.418},
+{676.485,-1395.693,11449.963,36.907,-120.246,-70.353},
+{676.077,-1395.414,11450.144,36.964,-120.714,-70.342},
+{675.774,-1395.086,11450.248,37.249,-120.884,-70.26},
+{675.456,-1394.772,11450.345,37.611,-121.191,-70.302},
+{675.217,-1394.458,11450.408,37.958,-121.542,-70.597},
+{675.037,-1394.181,11450.504,38.296,-121.924,-71.07},
+{674.884,-1393.937,11450.625,38.661,-122.16,-71.415},
+{674.697,-1393.734,11450.763,39.062,-122.273,-71.522},
+{674.563,-1393.548,11450.956,39.312,-122.261,-71.566},
+{674.516,-1393.326,11451.143,39.509,-122.194,-71.818},
+{674.715,-1393.074,11451.303,39.753,-121.825,-72.344},
+{675.004,-1392.778,11451.372,40.175,-121.32,-73.0},
+{675.239,-1392.482,11451.352,40.823,-120.947,-73.768},
+{675.32,-1392.184,11451.301,41.516,-121.026,-74.83},
+{675.279,-1391.861,11451.265,42.214,-121.391,-76.049},
+{675.102,-1391.535,11451.193,43.015,-122.057,-77.402},
+{674.733,-1391.234,11451.09,43.885,-123.262,-79.017},
+{674.195,-1390.998,11451.182,44.616,-124.623,-80.438},
+{673.546,-1390.819,11451.469,45.115,-126.122,-81.773},
+{672.855,-1390.662,11451.915,45.465,-127.575,-83.006},
+{672.212,-1390.511,11452.477,45.729,-129.096,-84.237},
+{671.434,-1390.382,11452.93,46.21,-131.128,-85.753},
+{670.41,-1390.253,11453.368,46.893,-133.418,-87.107},
+{669.45,-1390.136,11453.74,47.643,-135.73,-88.495},
+{668.47,-1390.074,11454.155,48.265,-138.031,-89.844},
+{667.305,-1390.125,11454.454,48.804,-141.21,-91.935},
+{666.107,-1390.24,11454.607,49.527,-144.642,-94.378},
+{664.998,-1390.341,11454.777,50.278,-147.946,-96.816},
+{663.904,-1390.462,11455.111,50.887,-150.966,-98.886},
+{662.738,-1390.624,11455.571,51.085,-154.106,-101.039},
+{661.752,-1390.797,11456.135,51.143,-156.777,-102.992},
+{660.876,-1390.956,11456.8,51.137,-159.02,-104.635},
+{659.944,-1391.152,11457.477,51.089,-161.292,-106.232},
+{658.853,-1391.439,11458.206,51.046,-163.723,-107.721},
+{657.693,-1391.83,11458.906,50.889,-166.413,-109.422},
+{656.649,-1392.202,11459.564,50.832,-168.961,-111.356},
+{655.674,-1392.511,11460.246,51.207,-171.052,-112.931},
+{654.665,-1392.729,11461.066,51.794,-172.589,-113.683},
+{653.583,-1393.001,11462.094,51.99,-174.058,-114.113},
+{652.397,-1393.35,11463.16,51.798,-175.724,-114.656},
+{651.182,-1393.828,11464.193,51.362,-177.661,-115.517},
+{649.959,-1394.389,11465.296,50.832,-179.623,-116.45},
+{648.833,-1394.973,11466.267,50.571,178.402,-117.616},
+{647.716,-1395.533,11467.208,50.628,176.471,-118.641},
+{646.669,-1396.071,11468.118,50.78,174.836,-119.458},
+{645.684,-1396.603,11469.051,50.841,173.612,-119.97},
+{644.812,-1397.13,11469.932,50.883,172.6,-120.613},
+{643.956,-1397.686,11470.772,51.111,171.726,-121.089},
+{643.223,-1398.298,11471.258,52.104,170.314,-122.131},
+{642.65,-1398.893,11471.492,54.347,168.779,-122.868},
+{642.418,-1399.372,11471.406,57.626,166.938,-124.061},
+{642.249,-1399.621,11471.446,60.938,165.508,-124.934},
+{642.15,-1399.778,11471.549,64.217,164.136,-125.918},
+{641.919,-1399.988,11471.736,67.48,162.505,-126.779},
+{641.623,-1400.174,11471.926,70.484,160.724,-127.855},
+{641.056,-1400.362,11472.175,72.815,159.122,-128.688},
+{640.018,-1400.388,11472.929,73.712,160.766,-126.35},
+{638.267,-1400.286,11474.449,72.644,167.001,-119.012},
+{636.127,-1400.031,11476.669,69.655,174.858,-110.046},
+{633.962,-1399.774,11479.232,65.573,-178.775,-102.725},
+{631.738,-1399.754,11481.893,60.896,-175.025,-97.939},
+{629.631,-1400.05,11484.213,56.592,-173.669,-95.524},
+{627.677,-1400.513,11486.193,53.151,-173.123,-93.879},
+{625.886,-1400.986,11487.94,50.481,-172.513,-92.369},
+{624.285,-1401.42,11489.452,48.322,-171.711,-91.214},
+{622.798,-1401.875,11490.771,46.505,-170.861,-90.305},
+{621.45,-1402.281,11491.937,44.985,-169.764,-89.373},
+{620.238,-1402.607,11492.738,44.038,-168.649,-88.895},
+{619.171,-1402.871,11492.928,44.279,-167.52,-88.941},
+{618.286,-1403.098,11492.716,45.555,-165.904,-88.826},
+{617.469,-1403.383,11492.236,47.548,-163.962,-88.363},
+{616.561,-1403.833,11491.385,50.228,-162.332,-87.983},
+{615.599,-1404.36,11490.37,53.21,-160.822,-87.658},
+{614.554,-1405.034,11489.221,56.266,-159.645,-87.474},
+{613.497,-1405.832,11488.024,59.365,-158.482,-87.171},
+{612.401,-1406.75,11486.9,62.371,-157.142,-86.516},
+{611.166,-1407.812,11485.944,65.111,-155.743,-85.483},
+{609.876,-1408.98,11485.151,67.667,-154.13,-83.995},
+{608.734,-1410.198,11484.466,70.285,-151.273,-81.199},
+{607.81,-1411.409,11483.979,72.904,-145.65,-75.651},
+{607.071,-1412.635,11483.712,75.37,-135.761,-65.789},
+{606.433,-1413.896,11483.695,77.235,-120.318,-50.241},
+{605.879,-1415.109,11484.083,77.605,-100.361,-30.053},
+{605.211,-1416.283,11484.9,76.315,-83.287,-12.472},
+{604.266,-1417.475,11486.065,74.304,-72.812,-1.103},
+{602.995,-1418.626,11487.57,72.206,-67.815,5.024},
+{601.545,-1419.609,11489.498,70.021,-67.081,6.77},
+{600.198,-1420.467,11491.575,68.124,-68.224,6.19},
+{598.959,-1421.252,11493.71,66.545,-70.079,4.768},
+{598.047,-1421.92,11495.79,65.094,-71.034,4.027},
+{597.218,-1422.515,11497.808,64.007,-71.59,3.724},
+{596.479,-1423.069,11499.728,63.178,-71.585,4.043},
+{595.84,-1423.568,11501.63,62.363,-71.058,4.957},
+{595.188,-1424.056,11503.418,61.589,-70.046,6.623},
+{594.564,-1424.53,11505.197,60.652,-68.685,8.796},
+{593.926,-1425.053,11506.926,59.668,-67.342,11.17},
+{593.104,-1425.699,11508.487,58.965,-66.543,13.389},
+{592.239,-1426.405,11510.055,58.404,-66.253,15.175},
+{591.551,-1427.038,11511.824,57.734,-66.382,16.15},
+{591.012,-1427.634,11513.649,57.096,-66.599,16.938},
+{590.692,-1428.113,11515.616,56.523,-67.099,17.056},
+{590.607,-1428.453,11517.536,56.149,-67.212,17.243},
+{590.812,-1428.618,11519.568,55.658,-67.099,17.28},
+{591.156,-1428.656,11521.53,55.21,-66.937,17.302},
+{591.632,-1428.616,11523.456,54.78,-66.632,17.399},
+{592.218,-1428.527,11525.337,54.431,-66.194,17.529},
+{592.88,-1428.399,11527.184,54.195,-65.825,17.541},
+{593.64,-1428.181,11528.992,54.014,-65.54,17.376},
+{594.456,-1427.85,11530.755,53.811,-65.301,17.178},
+{595.344,-1427.45,11532.397,53.701,-64.949,17.259},
+{596.263,-1426.933,11533.958,53.563,-64.809,17.157},
+{597.208,-1426.351,11535.439,53.53,-64.66,17.128},
+{598.082,-1425.734,11536.945,53.358,-64.682,17.121},
+{598.844,-1425.047,11538.371,53.142,-65.083,16.984},
+{599.459,-1424.255,11539.543,53.071,-65.723,16.91},
+{600.034,-1423.394,11540.511,53.216,-66.53,16.807},
+{600.479,-1422.428,11541.394,53.284,-67.727,16.525},
+{600.71,-1421.429,11542.168,53.27,-69.446,16.051},
+{600.799,-1420.468,11542.886,53.076,-71.502,15.467},
+{600.667,-1419.65,11543.515,52.96,-74.01,14.559},
+{600.508,-1419.132,11544.115,52.956,-77.049,13.161},
+{600.687,-1418.673,11544.854,52.819,-80.838,10.471},
+{601.1,-1418.171,11545.64,52.354,-84.84,7.241},
+{601.874,-1417.699,11546.337,51.709,-88.498,4.124},
+{602.674,-1417.414,11546.928,51.169,-92.053,1.117},
+{603.481,-1417.145,11547.555,50.742,-95.831,-2.508},
+{604.423,-1416.756,11548.295,50.216,-99.109,-6.37},
+{605.34,-1416.36,11548.902,49.496,-100.873,-8.731},
+{606.288,-1416.04,11549.041,49.251,-100.741,-9.212},
+{607.357,-1415.756,11548.896,49.379,-99.565,-8.95},
+{608.764,-1415.315,11548.619,49.734,-97.397,-8.301},
+{610.181,-1414.781,11548.417,49.979,-94.652,-7.279},
+{611.38,-1414.324,11548.218,50.309,-91.805,-5.968},
+{612.281,-1413.946,11548.055,50.568,-89.081,-4.46},
+{612.932,-1413.701,11547.881,50.838,-86.635,-2.996},
+{613.526,-1413.572,11547.607,51.221,-84.2,-1.638},
+{613.855,-1413.58,11547.423,51.631,-82.75,-1.255},
+{614.023,-1413.674,11547.104,52.067,-80.98,-0.37},
+{613.91,-1413.888,11546.656,52.476,-79.06,1.021},
+{613.683,-1414.157,11546.322,52.494,-77.014,2.571},
+{613.232,-1414.578,11546.082,52.27,-75.069,4.329},
+{612.597,-1415.177,11546.015,51.921,-73.638,5.862},
+{611.783,-1415.948,11546.17,51.43,-72.638,7.262},
+{610.808,-1416.853,11546.45,50.816,-71.785,8.993},
+{609.934,-1417.708,11547.158,49.684,-71.204,10.329},
+{609.144,-1418.478,11547.977,48.826,-71.239,10.879},
+{608.279,-1419.305,11548.785,48.591,-72.21,10.573},
+{607.329,-1420.127,11549.594,48.652,-73.778,9.633},
+{606.432,-1420.915,11550.544,48.606,-75.644,8.156},
+{605.651,-1421.71,11551.539,48.689,-77.57,6.267},
+{604.994,-1422.541,11552.669,48.8,-79.909,3.57},
+{604.397,-1423.469,11553.819,49.27,-83.129,-0.232},
+{604.19,-1424.371,11555.119,49.466,-86.077,-4.372},
+{603.991,-1425.415,11556.452,49.333,-88.926,-8.271},
+{603.646,-1426.518,11557.894,48.722,-91.521,-11.608},
+{603.099,-1427.647,11559.371,47.605,-93.298,-13.759},
+{602.123,-1428.889,11560.661,46.459,-94.336,-14.337},
+{600.963,-1430.127,11561.765,45.522,-94.803,-13.952},
+{599.693,-1431.425,11562.806,44.493,-94.692,-12.731},
+{598.455,-1432.728,11563.885,43.392,-94.252,-11.274},
+{597.222,-1433.995,11564.939,42.275,-93.552,-9.471},
+{596.166,-1435.127,11565.929,41.328,-92.579,-7.537},
+{595.384,-1436.086,11566.82,40.313,-91.359,-5.346},
+{594.868,-1436.7,11567.436,39.326,-89.908,-2.742},
+{594.771,-1436.928,11567.775,38.363,-88.281,0.065},
+{595.126,-1436.896,11568.078,37.086,-86.894,2.552},
+{595.777,-1436.731,11568.416,35.428,-85.816,4.678},
+{596.63,-1436.431,11568.85,33.73,-85.118,6.326},
+{597.716,-1436.044,11569.511,32.031,-84.634,7.254},
+{598.998,-1435.717,11570.564,30.3,-84.247,7.221},
+{600.33,-1435.495,11571.962,28.589,-83.872,6.202},
+{601.575,-1435.482,11573.674,26.836,-83.673,4.137},
+{602.497,-1435.796,11575.384,25.249,-83.85,1.601},
+{602.971,-1436.478,11576.877,23.784,-84.333,-0.834},
+{602.99,-1437.491,11578.118,22.39,-85.279,-3.04},
+{602.706,-1438.657,11579.149,20.999,-86.089,-4.501},
+{602.169,-1439.897,11580.098,19.507,-86.733,-5.207},
+{601.48,-1441.108,11580.994,17.924,-87.031,-5.215},
+{600.738,-1442.238,11581.86,16.178,-87.017,-4.667},
+{600.033,-1443.219,11582.613,14.387,-86.645,-3.609},
+{599.291,-1444.021,11583.103,12.669,-85.953,-1.786},
+{598.464,-1444.667,11583.277,11.127,-85.284,0.688},
+{597.684,-1445.23,11583.297,9.766,-85.102,3.012},
+{597.104,-1445.772,11583.319,8.696,-85.389,4.604},
+{596.729,-1446.121,11583.24,8.172,-85.877,5.68},
+{596.585,-1446.363,11583.217,7.824,-86.334,6.298},
+{596.645,-1446.48,11583.304,7.603,-86.801,6.464},
+{596.863,-1446.483,11583.458,7.557,-87.3,6.266},
+{597.148,-1446.399,11583.61,7.679,-87.803,5.893},
+{597.46,-1446.266,11583.716,7.894,-88.181,5.605},
+{597.772,-1446.112,11583.857,8.094,-88.526,5.126},
+{598.043,-1445.988,11584.003,8.219,-88.813,4.617},
+{598.199,-1445.935,11584.126,8.296,-89.084,4.157},
+{598.361,-1445.904,11584.275,8.43,-89.241,3.442},
+{598.417,-1445.976,11584.436,8.658,-89.614,2.564},
+{598.434,-1446.129,11584.621,8.9,-90.021,1.561},
+{598.392,-1446.385,11584.836,9.172,-90.605,0.401},
+{598.328,-1446.741,11585.134,9.335,-91.295,-0.871},
+{598.136,-1447.165,11585.359,9.485,-92.052,-1.831},
+{597.857,-1447.612,11585.499,9.472,-92.621,-2.292},
+{597.543,-1448.008,11585.495,9.348,-92.826,-2.132},
+{597.248,-1448.25,11585.308,9.387,-92.657,-1.505},
+{597.064,-1448.373,11585.055,9.504,-92.173,-0.67},
+{597.004,-1448.452,11584.853,9.543,-91.581,0.165},
+{597.01,-1448.6,11584.821,9.303,-91.176,0.843},
+{597.075,-1448.804,11584.914,8.911,-91.001,1.318},
+{597.204,-1449.062,11585.093,8.49,-91.105,1.485},
+{597.372,-1449.339,11585.258,8.106,-91.361,1.521},
+{597.589,-1449.691,11585.422,7.789,-91.87,1.312},
+{597.89,-1450.073,11585.64,7.579,-92.548,0.703},
+{598.203,-1450.483,11585.873,7.619,-93.493,-0.235},
+{598.526,-1450.903,11586.131,7.666,-94.358,-1.209},
+{598.859,-1451.2,11586.35,7.521,-94.51,-1.801},
+{599.157,-1451.421,11586.452,7.265,-94.143,-1.847},
+{599.332,-1451.604,11586.466,6.985,-93.648,-1.479},
+{599.449,-1451.785,11586.439,6.761,-93.279,-1.03},
+{599.523,-1451.913,11586.344,6.657,-93.031,-0.544},
+{599.636,-1451.999,11586.238,6.635,-92.833,-0.145},
+{599.782,-1452.041,11586.148,6.632,-92.641,0.189},
+{599.89,-1452.111,11586.095,6.643,-92.663,0.485},
+{600.053,-1452.175,11586.141,6.64,-92.739,0.632},
+{600.207,-1452.247,11586.265,6.584,-92.906,0.71},
+{600.407,-1452.31,11586.466,6.511,-93.067,0.641},
+{600.609,-1452.342,11586.685,6.43,-93.204,0.484},
+{600.81,-1452.396,11586.872,6.309,-93.312,0.315},
+{600.984,-1452.418,11586.961,6.223,-93.35,0.2},
+{601.138,-1452.442,11587.011,6.12,-93.346,0.091},
+{601.241,-1452.481,11587.058,5.982,-93.361,0.028},
+{601.333,-1452.525,11587.158,5.809,-93.363,-0.087},
+{601.407,-1452.527,11587.267,5.706,-93.315,-0.173},
+{601.486,-1452.522,11587.425,5.634,-93.283,-0.291},
+{601.519,-1452.518,11587.545,5.608,-93.305,-0.385},
+{601.566,-1452.513,11587.59,5.633,-93.33,-0.485},
+{601.649,-1452.518,11587.64,5.649,-93.34,-0.68},
+{601.771,-1452.532,11587.81,5.546,-93.275,-0.917},
+{601.896,-1452.542,11588.108,5.37,-93.132,-1.072},
+{602.016,-1452.514,11588.475,5.278,-92.934,-1.103},
+{602.169,-1452.404,11588.901,5.275,-92.569,-1.068},
+{602.348,-1452.29,11589.415,5.231,-92.183,-1.039}}
+
+local masks={{28.0, -240.0, 11600.0, 0.0, 180.0, 0.0, 14.0, 0.0, 0.0, -30.0, 0.0, 0.0}, {-40.0, 44.0, 11503.0, 0.0, 180.0, 0.0, 0.0, 0.0, 23.0, 0.0, 0.0, 0.0}, {-765.0, -152.0, 11700.0, 0.0, 90.0, 180.0, 0.0, 0.0, 21.0, 0.0, 0.0, 0.0}, {-782.0, -80.0, 11591.0, 0.0, -90.0, 0.0, 15.0, 0.0, 9.0, -19.0, 0.0, 0.0}, {-642.0, -36.0, 11602.0, 0.0, -133.0, 0.0, 9.4, 8.9, 0.0, 0.0, 0.0, 0.0}, {-1031.0, -487.0, 11242.0, 24.0, -15.0, -55.0, -14.0, 2.7, 7.1, 0.0, 0.0, 0.0}, {-749.0, -690.0, 11649.0, -14.5, -45.0, -14.0, 15.75, -14.8, 7.86, 0.0, 0.0, 0.0}, {-950.0, -1306.0, 11479.0, 0.0, -97.2, 0.0, 0.0, 0.0, 25.0, 0.0, 0.0, 0.0}, {-755.0, -1438.0, 114449.0, -22.0, 99.0, -127.56, -4.3, 16.0, 20.0, 0.0, 0.0, 0.0}}
+
+local function mix(a,b,f) return a+(b-a)*f end
+local function degrees(a,b,f) return a+((b-a+180)%360-180)*f end
+hook.add("CalcView","cinema",function(pos,ang,fov)
+ if not playing or menu then return end
+ local t=T()-s.t
+ if s.p==-1 and t<21.5 then
+  local frame=math.max(0,math.min(327,(t-10)*30))
+  local i=math.floor(frame)+1
+  local a,b=rise[i],rise[math.min(i+1,#rise)]
+  local u=math.max(0,(t-20)/1.5)
+  local function coord(k) return mix(a[k],b[k],frame%1) end
+  local function turn(k) return degrees(a[k],b[k],frame%1) end
+  return {origin=at(coord(1),coord(2),coord(3))*(1-u)+pos*u,
+   angles=A(degrees(turn(4),ang.p,u),degrees(rot.y+turn(5),ang.y,u),degrees(turn(6),ang.r,u)),fov=fov,znear=1}
+ end
+ local phase=T()
+ local v=player():getVelocity():getLength()
+ local w=math.min(1,v/60)
+ local amp=.3
+ local z=0
+ local dp,dy,dr=.3*math.sin(phase),.7*math.sin(phase+1.9),math.sin(phase+.7)
+ if w>0 then
+  dp=mix(dp,.7*math.sin(phase*8),w) dy=mix(dy,.5*math.sin(phase*4),w)
+  dr=mix(dr,.5*math.sin(phase*8),w) z=.45*w*math.sin(phase*10)
+ end
+ if s.p==37 then
+  local dist=(pos-at(-40,-5009,11115)):getLength()/1575
+  amp=1.5*math.max(0,1-((1-dist)*7)^3/120)
+ elseif s.p==21 and s.e3 and phase-s.e3<3 or s.p==27 and s.e4 and phase-s.e4<3.7 then
+  amp=.3 dp=15*math.sin(phase*2) dy=15*math.sin(phase*2+1.9) dr=15*math.sin(phase*40)
+ end
+ if ang.p then return {origin=pos+V(0,0,z*amp),angles=A(ang.p+dp*amp,ang.y+dy*amp,ang.r+dr*amp),fov=fov} end
+end)
+local function rollMask(key,odds,index,pair,start,enter,hold,exit)
+ if fx[key] then return end
+ fx[key]=true
+ if math.random(0,odds)~=0 then return end
+ if pair and math.random(2)==2 then
+  if math.random(2)==2 then return end
+  index=index+1
+ end
+ fx.mask={masks[index],start,enter,hold,exit}
+end
+local function maskPose(p,now)
+ if p==6 then rollMask("m1",0,5,false,s.t+10,.2,3,.2)
+ elseif p==7 and s.secret then rollMask("m1",5,3,true,now,0,3,.4)
+ elseif p==8 then rollMask("m1",10,1,true,s.t+.7,.2,.6,.2)
+ elseif p==9 then rollMask("m1",10,3,true,s.t+4,.2,.8,.2)
+ elseif p==13 then rollMask("m1",3,7,false,s.t,0,3,.3)
+ elseif p==14 or p==15 then rollMask("m1",15,8,true,s.t,0,3,.3)
+ elseif p==16 then rollMask("m1",3,9,false,s.t+4,0,3,.3)
+ elseif p==20 then rollMask("m1",10,1,true,s.t+.5,0,.7,.2) end
+ if s.e2 and (p==9 or p==10 or p==18 or p==20) then rollMask("m2",15,6,false,s.e2+2.5,.2,.5,.3) end
+ local a=fx.mask
+ if not a then return end
+ local v,t=a[1],now-a[2]
+ if t<0 or t>=a[3]+a[4]+a[5] or v[3]>20000 then return end
+ local f=t<a[3] and t/a[3] or math.min(1,(a[3]+a[4]+a[5]-t)/a[5])
+ return localToWorld(V(v[7],-v[8],v[9])*(.45*f),A(v[10]*f,-v[11]*f,-v[12]*f),at(v[1],v[2],v[3]),A(v[4],rot.y-v[5],-v[6]))
+end
+local dolls={{1018,-78,111.597},{1341,-232,79.183},{1382,-79,129.6},{1845,-67,-64.802}}
+local fractures={"bright","crack","fast_clean","hollow","slow"}
+local function direct(p,t,now)
+ actors={}
+ local function add(a) a.time=now actors[#actors+1]=a end
+ local u=s.e4 and now-s.e4 or -1
+ if p==6 then
+  if fx.six==nil then fx.six=math.random(4)==1 end
+  if fx.six and t>=3.8 and t<5.8 then add({1,3,t-3.8,-578,-147,11444,0}) end
+ elseif p==7 and t<5.5 then add({1,5,t,-401,-151,11444,180,1.15})
+ elseif p==16 and t>=3 and not s.e3 then add({1,0,t-3,-586,-382,11444,125})
+ elseif p==21 then
+  if s.e2 then add({1,2,now-s.e2,-609,-1106,11444,90})
+  else add({1,2,t,146,-149,11444,180}) end
+  if s.walker and now-s.walker<2 then add({1,1,now-s.walker,-65,-331,11444,90}) end
+ elseif p==24 and u>=0 then
+  if u<.7 then add({2,0,u,1845,-205,11445,85}) end
+  once("metal",u,.5,"metalfragment") once("shot",u,1.2,"shootinforest")
+ elseif p==25 then
+  if t<2 then add({1,3,t,1229,-160,11444,180,1.3}) end
+  for i,v in ipairs(dolls) do
+   fx[i]=fx[i] or .5+math.random()*.5
+   add({2,1,t,v[1],v[2],11445,v[3],1,0,fx[i]})
+  end
+ elseif p==27 and u>=1.2 and u<3.7 then add({1,3,u-1.2,1645,-517,11444,95})
+ elseif p==30 and u>=1.2 and u<2.2 then add({2,0,u-1.2,1723,-401,11447,0,.85,0,.75})
+ elseif p==34 and s.washAt and now-s.washAt>=.6 and now-s.washAt<1.9 then
+  t=now-s.washAt
+  add({1,4,t-.6,-607,-237,11719,-90,1,180})
+  once("bumphead",t,.6,"bump_in_the_night",false,27)
+ end
+ if rigs[3] then
+  if p==-1 and t>=4 and t<14 then add({3,0,t-4,793,-1415,11429,62.6}) end
+  if p<2 then
+   add({3,1,now-s.start,-100.577,-441.906,11535.732,115,.4,90,1,60})
+   add({3,1,now-s.start,-124,-352,11578,90,.3,90,1,20})
+  end
+ end
+ if rigs[4] then
+  if p>=32 then add({4,0,now-s.start,60,-662,11121,-111.601,.7}) end
+  if s.blood then add({4,0,now-s.start,-1137,-710,11470,-46.801,.7}) end
+ end
+ local actor=actors[1]
+ if actor and actor[1]==1 and p~=6 and p~=7 and p~=34 then
+  local key=actor[2].."/"..actor[4].."/"..#actors
+  if key~=fx.spasm then
+   fx.spasm=key fx.tail=nil
+   play("insect_beehive_swarm",.001,true)
+   play("break_"..fractures[math.random(5)].."_stereo",.2)
+  end
+  fx.gain=.4*math.min(1,actor[3]+.01)*math.max(.05,1-(player():getPos()-at(actor[4],actor[5],actor[6])):getLength()/470)
+  volume("insect_beehive_swarm",fx.gain)
+ elseif fx.spasm then
+  fx.tail=fx.tail or now
+  volume("insect_beehive_swarm",fx.gain*(1-(now-fx.tail)/1.5))
+  if now-fx.tail>=1.5 then fx.spasm=nil end
+ end
+end
+
+
 local function animate(p,t,now,dt)
+ direct(p,t,now)
+ local hp,ha=maskPose(p,now)
  local reverse=p>=5 and p<9
- spin=(spin+dt*(reverse and -90 or 90))%360
+ spin=(spin+dt*(p==7 and t>5 and 900 or reverse and -90 or 90))%360
  if fan then fan:setAngles(A(0,rot.y+spin,0)) end
  local clock=os.date("*t")
  local hands={clock.hour*30+clock.min/2,clock.min*6,clock.sec*6}
@@ -1463,18 +2332,28 @@ local function animate(p,t,now,dt)
   if r.d then
    local a=math.max(0,math.min(1,r.open+(s.o[r.d] and 1 or -1)*dt*2))
    if a~=r.open then r.open=a h:setAngles(A(0,r.yaw+92*a,0)) end
-  elseif k=="ghost" then
-   on=p==-1 and t>8 and t<11 or p==7 and t<5 or p==16 and t>2 and t<4 or p==21 and t<3 or p==27 and s.e4 and now-s.e4<2 or false
-   if on then
-    local v=p==-1 and at(635,-1200,11444) or p==16 and at(-600,-606,11444) or p==27 and at(1550,-147,11444) or at(-1090,-445,11108)
-    h:setPos(v) h:setAngles(A(0,rot.y+90,0))
+  elseif k=="ghost" or k=="runner" then
+   on=false
+   for _,a in ipairs(actors) do
+    if not rigs[a[1]] and ((k=="ghost")==(a[1]==1)) then
+     on=true h:setPos(at(a[4],a[5],a[6])) h:setAngles(A(0,rot.y-a[7]+(a[1]==1 and 90 or 0),a[9] or 0)) break
+    end
    end
   elseif k=="head" then
-   on=p==6 and t>=10 and t<13 or (p==9 or p==13 or p==14 or p==15 or p==18) and t>1 and t<1.65
-   if on then h:setPos(player():getEyePos()+player():getAimVector()*43) h:setAngles(A(0,player():getEyeAngles().y+180,0)) end
-  elseif k=="runner" then
-   on=p==24 and s.e4 and now-s.e4<2 or false
-   if on then h:setPos(at(1650-(now-s.e4)*300,-150,11444)) end
+   on=hp~=nil
+   if on then h:setPos(hp) h:setAngles(ha or A()) end
+  elseif r.stand then
+   on=true
+   if not r.choice or r.stage~=p and (p>=22 and p<=24 or p==28 and r.stand==8 or p==29 and r.stand==6 or p==30 and r.stand==7) or p==13 and s.torch and not r.took then
+    r.choice=math.random(1,6)
+   end
+   if p==-1 then r.took=false elseif p==13 then r.took=s.torch end
+   r.stage=p
+   local index=poseIndex(r,p,now)
+   if index~=r.pose then h:setMesh(stock[index]) r.pose=index end
+  elseif k=="roach" then on=not rigs[3] and p==-1 and t>=4 and t<14
+  elseif k=="bugs" and rigs[3] then on=false
+  elseif (k=="dead" or k=="deadbath") and rigs[4] then on=false
   elseif k:sub(1,5)=="clock" then
    local index=tonumber(k:sub(6))+1
    h:setAngles(A(0,rot.y,p>=10 and p<35 and (now*30*index)%360 or hands[index]))
@@ -1514,7 +2393,7 @@ local function channels(p,t,now,pos)
  if p>=13 and p<=21 or p==33 or p==34 then set(11,139,150,171) end
  if p>=31 and p<=34 then set(13,140,154,161) end
  if p==-1 then
-  set(3,181,192,222,t<15 and .94 or t<16.2 and 0 or t<17.4 and pulse(3,.05) or .75)
+  set(3,181,192,222,t<15 and .94 or t<20 and pulse(3,.05) or t<21.2 and 0 or t<22.4 and pulse(3,.05) or .75)
  elseif p==6 then
   if t>=2 and t<13 then
    for _,z in ipairs({4,5,9,10}) do
@@ -1538,6 +2417,8 @@ local function channels(p,t,now,pos)
  elseif p==20 then
   for _,z in ipairs({4,5,9}) do red(z,.35+.65*pulse(z,.07)) end
  elseif p==21 then red(7) red(6,pulse(6,.07))
+ elseif p==24 and s.e4 and now-s.e4>=.7 and now-s.e4<1.2 or p==25 and t>=1.5 and t<2 then
+  off(8) off(14) off(15)
  elseif p==26 and t>=2 then
   for _,z in ipairs({8,14,15}) do
    if t<3.5 then off(z) else set(z,137,201,251,pulse(z,.05)) end
@@ -1560,7 +2441,10 @@ local function channels(p,t,now,pos)
  elseif p==33 then cold(6) cold(11,.8)
  elseif p==34 then
   red(6)
-  if s.wash then cold(6,.8) end
+  if s.washAt then
+   local dt=now-s.washAt
+   if dt>=1.9 then off(6) elseif dt>=1.6 then red(6,pulse(6,.05)) end
+  end
   if s.bath then
    local u=now-s.bath-5
    if u>=0 then
@@ -1579,7 +2463,7 @@ local function channels(p,t,now,pos)
 end
 local function torchOn(now)
  if not s.torch or s.finish then return false end
- if s.p>=22 and s.p<30 then return false end
+ if s.p>=22 and s.p<30 or s.p>=35 or s.p==21 and s.e3 and now-s.e3<.1 then return false end
  if s.p==30 then return s.e4 and now-s.e4>=1.2 end
  if s.p==32 then return now-s.t<.5 end
  if s.p==33 then return false end
@@ -1589,7 +2473,9 @@ end
 local function lighting(p,t,now,pos)
  local palette=channels(p,t,now,pos)
  local white=Color(255,255,255)
- local boost=torchOn(now)
+ actors.tint=palette[p==16 and 11 or p==27 and 14 or p==25 and 8 or p==34 and 6 or 10]
+ if actors.tint then local c=actors.tint actors.tint=Color(c.r*.43,c.g*.43,c.b*.43) end
+ local boost=torchOn(now) and #slices~=9
  for _,r in ipairs(parts) do
   if r.show then
    local z=r.zone
@@ -1606,6 +2492,84 @@ local function lighting(p,t,now,pos)
   end
  end
 end
+-- Add light to the depth-tested scene. Far slices cancel the gain for pixels beyond the cone.
+slices={}
+local coneMat
+makeCone=function()
+ if not mesh.trianglesLeftRender or mesh.trianglesLeft()<8000 then return end
+ local ok,m=pcall(function()
+  local a=material.create("UnlitGeneric")
+  a:setTexture("$basetexture","color/white")
+  a:setInt("$flags",2097152+8192+16+2048)
+  a:recompute()
+  return a
+ end)
+ if not ok then return end
+ coneMat=m
+ for layer=1,9 do
+  local list={}
+  local function vertex(r,i)
+   local u=r/10
+   local a=math.pi*i/16
+   local power=1.16*(1-u*u)^3*(.87+.13*math.cos(13*u))
+   local gain=math.exp(power/2)-1
+   if layer>1 then
+    local hi=(layer-1)/8
+    local lo=(layer-2)/8
+    gain=1-math.exp(-power*(hi*hi-lo*lo))
+   end
+   local c=math.floor(255*gain+.5)
+   return {pos=V(1,math.cos(a)*u*1.19175,math.sin(a)*u*1.19175),normal=V(-1,0,0),u=0,v=0,color=Color(c,c,c,255)}
+  end
+  local function tri(a,b,c)
+   list[#list+1]=a list[#list+1]=b list[#list+1]=c
+  end
+  for i=0,31 do
+   local a,b=vertex(0,i),vertex(0,i+1)
+   for r=1,10 do
+    local c,d=vertex(r,i),vertex(r,i+1)
+    tri(a,c,d)
+    if r>1 then tri(a,d,b) end
+    a,b=c,d
+   end
+   if i%4==0 then coroutine.yield() end
+  end
+  slices[layer]=mesh.createFromTable(list,true)
+  coroutine.yield()
+ end
+end
+local function profile()
+ if s.p==21 and s.e3 then return 247,1,.19,.14 end
+ if s.p>=34 then return 225,.82,.77,.56 end
+ if s.p>=30 then return 405,.92,1,.92 end
+ return 247,.87,.94,1
+end
+hook.add("PostDrawTranslucentRenderables","beam",function(depth,sky)
+ if depth or sky or menu or not playing or not torchOn(T()) or #slices~=9 then return end
+ if mesh.trianglesLeftRender()<6100 then return end
+ local pos,ang=player():getEyePos(),player():getEyeAngles()
+ local dir=player():getAimVector()
+ local range,r,g,b=profile()
+ render.setMaterial(coneMat)
+ render.setColorModulation(r,g,b)
+ local function draw(i,d)
+  local m=Matrix(ang,pos+dir*d)
+  m:scale(V(d,d,d))
+  render.pushMatrix(m)
+  slices[i]:draw()
+  render.popMatrix()
+ end
+ render.overrideBlend(true,BLEND.ZERO,BLEND.ONE_MINUS_SRC_COLOR,BLENDFUNC.ADD)
+ for i=9,2,-1 do draw(i,range*(i-1)/8) end
+ render.overrideBlend(true,BLEND.DST_COLOR,BLEND.ONE,BLENDFUNC.ADD)
+ draw(1,7) draw(1,6)
+ render.overrideBlend(false)
+ render.setColorModulation(1,1,1)
+end)
+
+
+
+
 local function torch()
  if not torchOn(T()) or flat then
   if beam then beam:remove() beam=nil end
@@ -1613,8 +2577,10 @@ local function torch()
  end
  if not beam then
   beam=light.createProjected() beam:setTexture("effects/flashlight001")
-  beam:setFOV(62) beam:setFarZ(690) beam:setBrightness(2.1) beam:setEnableShadows(true)
+  beam:setFOV(100) beam:setFarZ(247) beam:setBrightness(2.1) beam:setEnableShadows(true)
  end
+ local range,r,g,b=profile()
+ beam:setFarZ(range) beam:setColor(Color(255*r,255*g,255*b))
  beam:setAngles(player():getEyeAngles()) beam:setPos(player():getEyePos()) beam:update()
 end
 local retry=0
@@ -1624,14 +2590,28 @@ hook.add("think","visuals",function()
  if not loaded then
   if now<retry then return end
   if not hasPermission("mesh") or not hasPermission("material.load") or not hasPermission("hologram.create") then retry=now+1 return end
+  if not hasPermission("material.imagecreate") or not hasPermission("file.read") then retry=now+1 return end
   if cpuAverage()<cpuMax()*.80 then
    local untilTime=timer.systime()+math.min(.0075,cpuMax()*.72)
    repeat local event=worker() until event=="wait" or loaded or timer.systime()>=untilTime
   end
   return
  end
+ if menu and not playing then
+  pump(now)
+  local v=math.max(.001,math.min(1,(now-menu.born)/10))
+  if menu.fade then v=(menu.level or .001)*math.max(.001,1-(now-menu.fade)/5) else menu.level=v end
+  volume("floating_cities",v)
+  return
+ end
  if not playing then return end
- pcall(torch)
+ if now>=(fx.lightRetry or 0) then
+  local ok,msg=pcall(torch)
+  if not ok then
+   fx.lightRetry=now+3
+   if not fx.lightError then printConsole("PRECIPICE / projection: "..tostring(msg)) fx.lightError=true end
+  end
+ end
  if now-last<.04 then return end
  local dt=math.min(.15,now-last) last=now
  local p,t,pos=s.p,now-s.t,player():getPos()
@@ -1692,7 +2672,7 @@ local function loadingHUD(w,h)
   render.setRGBA(243,236,219,255)
   render.drawSimpleText(cx,y+height/2,"P R E C I P I C E",1,1)
  end
- local pct=playing and 100 or math.min(99,math.floor(80*progress/#meta+18*buildFraction+checkStep))
+ local pct=(playing or menu) and 100 or math.min(99,math.floor(80*progress/#meta+18*buildFraction+checkStep))
  scratch(tostring(pct).."%",cx,y+height+13*scale,math.max(.65,scale),234+18*math.sin(T()*2.6))
 end
 hook.add("DrawHUD","screen",function()
@@ -1702,12 +2682,16 @@ hook.add("DrawHUD","screen",function()
   render.setRGBA(r or 0,g or 0,b or 0,math.min(255,math.max(0,a)))
   render.drawRect(0,0,w,h)
  end
+ if menu and T()>=completeUntil then showMenu(w,h) return end
  if not playing or T()<completeUntil then
   loadingHUD(w,h)
+  if not loaded and (not hasPermission("material.imagecreate") or not hasPermission("file.read") or not hasPermission("mesh") or not hasPermission("hologram.create")) then
+   render.setRGBA(255,255,255,230) render.drawSimpleText(w*.5,h*.28,"Press E on the chip to allow images, mesh and file access",1,1)
+  end
   return
  end
  local t=T()-s.t
- if torchOn(T()) and not flat then
+ if torchOn(T()) and #slices~=9 and not flat then
   -- Vertex-coloured unlit surfaces need a separate view-space beam.
   render.overrideBlend(true,BLEND.DST_COLOR,BLEND.ONE,BLENDFUNC.ADD)
   for k=1,16 do
@@ -1717,7 +2701,7 @@ hook.add("DrawHUD","screen",function()
   render.overrideBlend(false)
   render.setMaterial()
  end
- if s.p==-1 then tint(255*(1-t/8)+math.max(0,1-math.abs(t-11))*230)
+ if s.p==-1 then tint(255*(1-t/3))
  elseif s.p==6 and t>=4 and t<10 then tint(90)
  elseif s.p==11 and s.e2 and T()-s.e2<.7 then tint(160,255,255,255)
  elseif s.blood and s.bath and T()-s.bath<5.4 then tint(32,120,14,0)
@@ -1728,12 +2712,33 @@ hook.add("DrawHUD","screen",function()
   tint((f-10)*255/7)
   if f>=20 then
    render.setMaterial(mat(f<35 and "u_title" or "u_credits"))
-   render.setRGBA(255,255,255,255)
-   render.drawTexturedRect(0,0,w,h) render.setMaterial()
+   local size=math.min(w/1920,h/1080)
+   local age=f<35 and f-20 or f-35
+   local a=math.max(0,math.min(1,age/5,1-(age-10)/(f<35 and 5 or 7)))
+   render.setRGBA(255*a,255*a,255*a,255)
+   render.drawTexturedRect((w-size*1920)*.5,(h-size*1080)*.5,size*1920,size*1080) render.setMaterial()
   end
- elseif s.p~=37 then
-  render.setRGBA(250,246,228,209) render.drawRect(w/2-1,h/2-1,3,3)
+ elseif s.p~=37 and (s.p~=-1 or t>=21.2) then
+  local aim=player():getAimVector()
+  local function near(v,d)
+   local diff=v-player():getEyePos()
+   return diff:getLength()<=d and aim:dot(diff:getNormalized())>.80
+  end
+  local hand=visible("torch") and near(at(-561,-1369,11553),100)
+  for i,q in ipairs(doors) do
+   if visible(string.format("door%02d",i)) and near(at(q[1],q[2],q[3]+110),82) then hand=true break end
+  end
+  local icon=hand and ui.hand or ui.point
+  local size=(hand and 30 or 10)*math.min(w/1920,h/1080)
+  render.setRGBA(255,255,255,255)
+  if icon then render.setRGBA(255,255,255,102) render.setMaterial(icon) render.drawTexturedRect(w/2.02,h/2.01,size,size) render.setMaterial()
+  else render.drawRect(w/2-1,h/2-1,3,3) end
  end
 end)
+
+
+
+
+
 
 end
