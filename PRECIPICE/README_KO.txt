@@ -13,7 +13,7 @@
 !texture   원본 색상 확인용 무조명 표시 전환
 !leave     참가자 또는 칩 소유자가 중단하고 복귀
 
-로컬 에셋을 먼저 찾고 없으면 https://raw.githubusercontent.com/Nogonergade/sounds/main/PRECIPICE/ 아래의 OBJ, PNG, OGG를 요청한다. GitHub 공개 및 푸시 후에만 원격 요청을 사용할 수 있다. 원격 실행은 HTTP GET, BASS URL, 파일 읽기 및 쓰기, 이미지 재질 생성 권한이 필요하다. OBJ와 PNG는 data/sf_filedata 아래에 캐시한다. textures 폴더는 원격 PNG용이다. 로컬 재질이 누락되면 캐시된 PNG를 찾고, 없으면 원격 PNG를 요청한다. 원격 요청과 로컬 재질이 모두 실패하면 대체 재질을 사용한다.
+로컬 에셋을 먼저 찾고 없으면 https://raw.githubusercontent.com/Nogonergade/sounds/main/PRECIPICE/ 아래의 메시 데이터, PNG, OGG를 요청한다. GitHub 공개 및 푸시 후에만 원격 요청을 사용할 수 있다. 원격 실행은 HTTP GET, BASS URL, 파일 읽기 및 쓰기, 이미지 재질 생성 권한이 필요하다. 정점, 노멀, UV를 미리 변환한 fast1/*.dat 17개를 우선 읽고, 없으면 OBJ를 사용한다. 파일 읽기와 쓰기를 허용하면 클라이언트마다 메시와 PNG, 요청한 OGG를 data/sf_filedata 아래에 저장한다. 같은 칩에 다시 입장하면 생성한 메시를 재사용한다. textures 폴더는 원격 PNG용이다. 로컬 재질이 누락되면 캐시된 PNG를 찾고, 없으면 원격 PNG를 요청한다. 원격 요청과 로컬 재질이 모두 실패하면 대체 재질을 사용한다.
 
 칩은 재생, 사전 로딩, 진행 중인 비동기 요청을 합쳐 BASS 최대 16개를 사용한다. 현재와 다음 단계에 필요한 효과음을 준비하고, 공포 효과음을 우선한다. 발걸음 음원은 원본 보관용이며 게임에서 로드하거나 재생하지 않는다. 게리모드 자체 이동음은 별개다.
 
