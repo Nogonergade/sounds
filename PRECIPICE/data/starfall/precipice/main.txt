@@ -51,6 +51,25 @@ local function visible(k)
  end
  return true
 end
+
+-- Only the participant and this chip's collision bodies are eligible.
+local function stepSample(name)
+ if not name then return false end
+ local n=string.lower(name)
+ return string.find(n,"player/footsteps/",1,true) or string.find(n,"player/footstep",1,true)
+  or string.find(n,"player/pl_wade",1,true) or string.find(n,"player/pl_swim",1,true)
+  or string.find(n,".stepleft",1,true) or string.find(n,".stepright",1,true)
+  or string.find(n,".footstep",1,true) or string.find(n,"player.land",1,true)
+end
+local function quietSound(a,ply,bodies)
+ local e=a.Entity
+ if not e then return end
+ if e==ply then
+  if stepSample(a.SoundName) or stepSample(a.OriginalSoundName) then return false end
+ elseif e:isValid() and bodies[e:entIndex()] and e:getClass()=="starfall_prop" then
+  return false
+ end
+end
 local doors={{-40,-564,11444,90},
 {371,-147,11444,0},
 {-600,-235,11444,-90},
@@ -472,6 +491,16 @@ local lobby,startAt,quitAt,restartAt
 local who,save,ready,waitAt,lock,nextTick
 local INTRO=21.2
 local props={}
+local bodies={}
+hook.add("PlayerFootstep","quietWalk",function(p)
+ if save and who==p then return true end
+end)
+hook.add("EntityEmitSound","quietBodies",function(a)
+ if save and who then return quietSound(a,who,bodies) end
+end)
+local function silent(e)
+ if e:getPhysMaterial()~="gmod_silent" then e:setPhysMaterial("gmod_silent") end
+end
 local primeAt,verifyAt,manualAt=nil,nil,0
 local function send(msg,target)
  if target and target:isValid() then net.start("pc") net.writeTable(msg) net.send(target) end
@@ -502,6 +531,7 @@ local function reconcile(force)
   local on=desired(i)
   if not e:isValid() then bad=bad+1
   else
+   if force then pcall(silent,e) end
    if force or e:isSolid()~=on or on and e:getCollisionGroup()~=COLLISION_GROUP.NONE then
     solid(i,true)
    end
@@ -510,9 +540,17 @@ local function reconcile(force)
  end
  return bad
 end
-local function sync(sound)
+-- The player controls the UI. Nearby spectators hear live world events.
+local function publish(target,sound,d)
+ local seat=who and who:isValid() and who:entIndex() or 0
+ net.start("pc_world")
+ net.writeTable({seat=seat,scene=seat~=0 and save and s or nil,sound=sound,door=d})
+ net.send(target)
+end
+local function sync(sound,d)
  for i=1,#props do solid(i) end
  send({state=s,sound=sound},who)
+ publish(nil,sound,d)
 end
 local function spawn(i)
  local b=batches[i]
@@ -528,6 +566,8 @@ local function spawn(i)
  local e=prop.createCustom(at(c[1],c[2],c[3]),rot,hulls,true)
  e:setColor(Color(255,255,255,0))
  props[i]={ent=e}
+ bodies[e:entIndex()]=true
+ pcall(silent,e)
  solid(i)
 end
 local function move(x,y,z,yaw)
@@ -536,7 +576,14 @@ local function move(x,y,z,yaw)
 end
 -- Let the server sync owner HUD transitions outside the client script's chat context.
 local ownerHud=false
-local function leave()
+-- Starfall client compilation can finish after the first join packet.
+local retryLoad
+local function invite()
+ retryLoad=T()+3
+ send({load=true,built=#props/#batches},who)
+end
+local function leave(restarting)
+ retryLoad=nil
  if who and who:isValid() then
   if save then
    pcall(function() if who:isAlive() then who:setPos(save.pos) who:setEyeAngles(save.ang) end end)
@@ -551,10 +598,14 @@ local function leave()
  primeAt,verifyAt,manualAt=nil,nil,0
  s=initial()
  for i=1,#props do if props[i].ent:isValid() then solid(i,true) end end
+ if not restarting then publish() end
 end
-hook.add("removed","exit",leave)
+hook.add("removed","exit",function() leave(true) end)
+net.receive("pc_loading",function(_,ply)
+ if who==ply and retryLoad and not ready then retryLoad=T()+30 end
+end)
 net.receive("ready",function(_,ply)
- if who==ply then ready=true end
+ if who==ply then ready=true retryLoad=nil end
 end)
 net.receive("ui_play",function(_,ply)
  if ply==who and lobby and not startAt and not quitAt then startAt=T()+5 end
@@ -573,45 +624,28 @@ local function canMovePlayer(target,sender)
  if sender~=owner() then notice(owner(),msg) end
  return false
 end
-local function joinName(txt)
- if string.sub(txt,1,5)~="!join" then return end
- local i,j=6,#txt
- while i<=j and string.byte(txt,i)<=32 do i=i+1 end
- if i==6 then return end
- while j>i and string.byte(txt,j)<=32 do j=j-1 end
- if i>j then return end
- local q=string.byte(txt,i)
- if q==34 or q==39 then
-  if j-i<2 or string.byte(txt,j)~=q then return end
-  if string.find(txt,string.sub(txt,i,i),i+1,true)~=j then return end
-  i=i+1 j=j-1
- elseif string.byte(txt,j)==34 or string.byte(txt,j)==39 then return end
- while i<=j and string.byte(txt,i)<=32 do i=i+1 end
- while j>=i and string.byte(txt,j)<=32 do j=j-1 end
- if i<=j then return string.sub(txt,i,j) end
-end
-hook.add("PlayerSay","seat",function(p,txt)
- local name=joinName(txt)
- if name then
-  if who then notice(p,"Occupied / "..who:getName()) return end
-  local target,rank,duplicate=nil,0,false
-  local query=string.lower(name)
-  for _,v in ipairs(find.allPlayers()) do
-   local nick=v:getName()
-   local folded=string.lower(nick)
-   local score=nick==name and 3 or folded==query and 2 or string.find(folded,query,1,true) and 1 or 0
-   if score>rank then target,rank,duplicate=v,score,false
-   elseif score==rank then duplicate=true end
-  end
-  if not target then notice(p,"Player not found") return end
-  if duplicate then notice(p,"Multiple matches. Use the full nickname.") return end
-  if p~=owner() and p~=target then notice(p,"You can only join yourself") return end
-  if not hasPermission("prop.createCustom") or not hasPermission("prop.create") then notice(p,"Missing prop.createCustom or prop.create") return end
-  if not canMovePlayer(target,p) then return end
-  who=target waitAt=T() lock=0
-  if who==owner() then ownerHud=pcall(enableHud,who,true) end
-  send({load=true,built=#props/#batches},who)
- elseif txt=="!leave" and who and (p==owner() or p==who) then leave()
+hook.add("ClientInitialized","lateView",function(p)
+ if not who or not who:isValid() or not p:isValid() then return end
+ publish(p)
+ if p==who and not save and not ready then invite() end
+end)
+hook.add("StarfallUsed","firstUse",function(p,used)
+ if used~=chip() or not p or not p:isValid() or not p:isPlayer() or not p:isAlive() then return end
+ if who then
+  if who~=p and who:isValid() then notice(p,"Occupied / "..who:getName()) end
+  return
+ end
+ if p:inVehicle() then notice(p,"Exit your vehicle first.") return end
+ if not hasPermission("prop.createCustom") or not hasPermission("prop.create") then notice(p,"Missing prop.createCustom or prop.create") return end
+ if not canMovePlayer(p,p) then return end
+ -- Reserve synchronously, before the client answers the permission prompt.
+ who=p waitAt=T() lock=0
+ if who==owner() then ownerHud=pcall(enableHud,who,true) end
+ publish()
+ invite()
+end)
+hook.add("PlayerSay","commands",function(p,txt)
+ if txt=="!leave" and who and (p==owner() or p==who) then leave()
  elseif txt=="!collision" and save and (p==who or p==owner()) and T()>=manualAt then
   manualAt=T()+5
   reconcile(true)
@@ -620,11 +654,13 @@ hook.add("PlayerSay","seat",function(p,txt)
  elseif txt=="!status" then notice(p,"Props "..#props.."/"..#batches.." | "..(who and who:getName() or "Free").." | P"..s.p)
  elseif p==who and (txt=="!texture" or txt=="!hint" or txt=="!menu") then send({cmd=txt},who) end
 end)
-local function stage(n)
+local function stage(n,d)
  if s.art then s.art=false end
  if n>=17 then s.broken=true end
- s.p=n s.t=T() s.e2=nil s.e3=nil s.e4=nil
+ s.p=n s.t=T() s.e2=nil s.e3=nil s.e4=nil s.e3off=nil
+ s.returnDoor=nil
  if n==0 or n>=1 and n<=6 or n>=8 and n<=11 or n>=18 and n<=20 then
+  s.returnDoor=s.t
   s.o={[1]=true} move(-40,-630,11450,-90)
  elseif n==13 then s.o[3]=true s.o[5]=true
  elseif n>=14 and n<=17 then s.o={[5]=true} move(-600,-1127,11450,90)
@@ -634,22 +670,22 @@ local function stage(n)
  elseif n==32 then s.o[5]=false
  elseif n==34 then s.o[5]=false s.o[3]=false
  elseif n==36 then s.o[1]=true end
- sync("dooropening02_audio")
+ sync("dooropening02_audio",d)
 end
 local function click(d)
  local p=s.p
- if p==-1 and d==11 then stage(0)
- elseif d==4 and (p>=0 and p<=6 or p>=8 and p<=11 or p>=18 and p<=20 or p==35) then stage(p+1)
- elseif p==7 and d==2 then s.secret=true sync("gate_metal")
- elseif p==7 and d==12 and s.secret then s.secret=false stage(8)
- elseif d==3 and (p==12 or p>=13 and p<=17 and s.torch) then stage(p+1)
+ if p==-1 and d==11 then stage(0,d)
+ elseif d==4 and (p>=0 and p<=6 or p>=8 and p<=11 or p>=18 and p<=20 or p==35) then stage(p+1,d)
+ elseif p==7 and d==2 then s.secret=true s.secretAt=T() sync("gate_metal")
+ elseif p==7 and d==12 and s.secret then s.secret=false stage(8,d)
+ elseif d==3 and (p==12 or p>=13 and p<=17 and s.torch) then stage(p+1,d)
  elseif d==16 and p==13 then s.torch=true sync("button_light")
- elseif d==7 and p>=21 and p<30 and s.bed then stage(p+1)
- elseif d==8 and p==30 then stage(31)
- elseif d==5 and p==32 then s.o[5]=true stage(33)
- elseif d==5 and p==34 and not s.washAt then s.washAt=T() s.o[5]=true s.o[10]=true sync("doorbathroom")
- elseif (d==2 or d==6) and p==21 then s.walker=T() s.o[d]=true sync("squeak_metal_gate_01")
- else send({sound="door_indoor"},who) end
+ elseif d==7 and p>=21 and p<30 and s.bed then stage(p+1,d)
+ elseif d==8 and p==30 then stage(31,d)
+ elseif d==5 and p==32 then s.o[5]=true stage(33,d)
+ elseif d==5 and p==34 and not s.washAt then s.washAt=T() s.o[5]=true s.o[10]=true sync("doorbathroom",d)
+ elseif (d==2 or d==6) and p==21 then s.walker=T() s.o[d]=true sync("squeak_metal_gate_01",d)
+ else send({sound="door_indoor"},who) publish(nil,"door_indoor",d) end
 end
 hook.add("KeyPress","use",function(p,k)
  if p~=who or restartAt or not save or (k~=IN_KEY.USE and k~=IN_KEY.ATTACK) or T()<lock or s.finish then return end
@@ -679,13 +715,21 @@ hook.add("think","route",function()
  if not who or now<(nextTick or 0) then return end
  nextTick=now+.05
  if not who:isValid() or not who:isAlive() or who:inVehicle() then leave() return end
+ -- PlayerNoClip is observational in Starfall. Check actual movement state,
+ -- including modes enabled by server commands or addons.
+ if save and who:isNoclipped() then
+  notice(who,"PRECIPICE / Noclip enabled. Session ended.")
+  leave()
+  return
+ end
  if restartAt then
   if now>=restartAt then
    local target=who
-   leave()
+   leave(true)
    who=target waitAt=now lock=0
    if who==owner() then ownerHud=pcall(enableHud,who,true) end
-   send({load=true,built=1},who)
+   publish()
+   invite()
   end
   return
  end
@@ -693,8 +737,9 @@ hook.add("think","route",function()
   if quitAt and now>=quitAt then leave() return end
   if lobby and (not startAt or now<startAt) and now-waitAt<900 then return end
   if now-waitAt>900 then leave() return end
+  if not ready and retryLoad and now>=retryLoad then invite() end
   if not ready or #props<#batches then return end
-  if who:isNoclipped() then notice(who,"Turn noclip off and join again") leave() return end
+  if who:isNoclipped() then notice(who,"Turn noclip off and press E on the chip again") leave() return end
   if not primeAt then
    primeAt=math.max(now,lastBuild+1.5)
    return
@@ -714,12 +759,12 @@ hook.add("think","route",function()
   end
   if not canMovePlayer(who,who) then leave() return end
   if not lobby then
-   lobby=true waitAt=now send({menu=true},who) return
+   lobby=true waitAt=now send({menu=true,bodies=bodies},who) return
   end
   lobby,startAt=nil,nil
   primeAt=nil verifyAt=now+2
   save={pos=who:getPos(),ang=who:getEyeAngles(),walk=who:getWalkSpeed(),run=who:getRunSpeed(),jump=who:getJumpPower(),slow=who:getSlowWalkSpeed(),intro=true}
-  s=initial() lock=s.t+INTRO
+  s=initial() s.seed=math.random(1,9999999) lock=s.t+INTRO
   -- Teleport only once. Repeated SetPos conflicts with client prediction and gravity.
   pcall(function() who:setWalkSpeed(.01) who:setRunSpeed(.01) who:setJumpPower(0) who:setSlowWalkSpeed(.01) end)
   pcall(function() who:addVelocity(who:getVelocity()*-1) end)
@@ -743,6 +788,12 @@ hook.add("think","route",function()
   save.intro=false
   pcall(function() who:setWalkSpeed(82) who:setRunSpeed(117) who:setSlowWalkSpeed(save.slow) end)
  end
+ -- DoorsBase automatic close, deferred until clear of the threshold.
+ -- Only arm on an arrival. The final descent at P36 must stay open.
+ if s.returnDoor and s.o[1] and now-s.returnDoor>=4 and y> -508 and z>11390 then
+  s.o[1]=false s.returnDoor=nil
+  sync("arrival_close",1)
+ end
  if p==6 then
   if t>=3.8 and t<10 and not s.art then s.art=true sync("bump_in_the_night")
   elseif t>=10 and s.art then s.art=false sync() end
@@ -759,7 +810,10 @@ hook.add("think","route",function()
  if not s.e3 and inside(-600,-890,11557,70.84,15,110) then
   s.e3=now
   if p==21 then s.bed=true s.o[2]=true s.o[8]=true s.o[13]=true end
-  sync(({[15]="squat2",[16]="noise33",[21]="gloomhorizonwav"})[p])
+  sync(({[15]="squat2",[21]="gloomhorizonwav"})[p])
+ end
+ if p==16 and s.e3 and not s.e3off and now-s.e3>=.5 then
+  s.e3off=true sync("noise33")
  end
  if p>=22 and p<=30 and inside(1227,-146,11545,20,130,100) and not s.e4 then
   s.e4=now sync(({[30]="button_off"})[p])
@@ -960,6 +1014,7 @@ local CACHE="precipice_tex_v1/"
 local images,mats={},{}
 local localSound=false
 local function readLocal(name)
+ if not hasPermission("file.read") then return end
  local ok,body=pcall(file.read,name)
  if ok then return body end
 end
@@ -985,6 +1040,10 @@ local function queueImage(k)
  local name=CACHE..k..".png"
  local b=readLocal(name)
  if b and b:sub(2,4)=="PNG" then images[k]="data/sf_filedata/"..name return end
+ if file.existsTemp then
+  local ok,path=pcall(file.existsTemp,"precipice_v1_"..k..".png")
+  if ok and path then images[k]=path return end
+ end
  if not http.canRequest() then return end
  local q={}
  pendingImages[k]=q
@@ -1006,8 +1065,16 @@ local function prepareImage(k)
  local b=q.body or fetch("textures/"..k..".png")
  pendingImages[k]=nil
  if b and b:sub(2,4)=="PNG" then
-  local ok=pcall(function() file.createDir("precipice_tex_v1") file.write(name,b) end)
-  if ok then images[k]="data/sf_filedata/"..name return end
+  if hasPermission("file.write") then
+   local ok=pcall(function() file.createDir("precipice_tex_v1") file.write(name,b) end)
+   if ok then images[k]="data/sf_filedata/"..name return end
+  end
+  -- Starfall temporary files are scoped to this chip's owner. A spectator
+  -- need not grant access to their permanent sf_filedata directory.
+  if file.writeTemp and hasPermission("file.writeTemp") then
+   local ok,path=pcall(file.writeTemp,"precipice_v1_"..k..".png",b)
+   if ok and path then images[k]=path return end
+  end
  end
  images[k]=false
 end
@@ -1017,6 +1084,47 @@ local function cursorOff()
 end
 hook.add("removed","cursor",cursorOff)
 local active,playing,loaded,flat=false,false,false,false
+local watching,seat,attached,confirmed=false,0,false,false
+local live=false
+local function subject()
+ if not watching then return player() end
+ local p=entity(seat)
+ if p and p:isValid() and p:isPlayer() then return p end
+end
+local function requestAccess(full)
+ local perms={"mesh","material.load","material.create","material.imagecreate","hologram.create","http.get","file.writeTemp"}
+ if full then
+  for _,k in ipairs({"enablehud","render.hud","render.calcviewmodelview","render.calcview","input","input.enablecursor","light.create","bass.play2D","bass.loadFile","bass.loadURL","file.read","file.write","file.exists","file.existsInGame"}) do
+   perms[#perms+1]=k
+  end
+ else
+  for _,k in ipairs({"bass.loadFile","bass.loadURL","light.create","render.hud"}) do perms[#perms+1]=k end
+ end
+ setupPermissionRequest(perms,full and "PRECIPICE / Player: map, HUD, controls, light and sound" or "PRECIPICE / Spectator: world, animation and 3D sound",true)
+end
+-- Starfall checks showOnUse just after the client StarfallUsed hook.
+hook.add("StarfallUsed","access",function(p,used)
+ if p==player() and used==chip() then requestAccess(seat==0 or seat==p:entIndex()) end
+end)
+local function detach()
+ if attached then attached=false pcall(enableHud,player(),false) end
+end
+hook.add("removed","releaseHud",detach)
+hook.add("InputBindPressed","walkOnly",function(bind)
+ if playing and player()==owner() then
+  local b=string.lower(string.trim(bind))
+  if (b=="noclip" or b=="noclip 1") and not player():isNoclipped() then return true end
+  -- The bind is a toggle. Always let the player switch an existing light off.
+  if b=="impulse 100" and not player():isFlashlightOn() then return true end
+ end
+end)
+local bodies={}
+hook.add("PlayerFootstep","quietWalk",function(p)
+ if playing and player()==p then return true end
+end)
+hook.add("EntityEmitSound","quietBodies",function(a)
+ if playing then return quietSound(a,player(),bodies) end
+end)
 local parts,tracks,lampsOn={},{},{}
 local fan,beam,progress=nil,nil,0
 local buildFraction,checkStep,completeUntil=0,0,0
@@ -1045,7 +1153,13 @@ local function mat(key)
  return mats[key] or nil
 end
 local function ready()
- net.start("ready") net.send()
+ if not active or confirmed or playing or menu then return end
+ if player()~=owner() and not render.isHUDActive() and not attached and hasPermission("enablehud") then
+  attached=pcall(enableHud,player(),true)
+ end
+ if not loaded or not hasPermission("render.hud") or not hasPermission("render.calcview")
+  or not hasPermission("input.enablecursor") or not hasPermission("input") then return end
+ net.start("ready") net.send() confirmed=true
 end
 local function obj(i)
  local name=string.format("precipice/%03d.obj",i)
@@ -1082,7 +1196,8 @@ local function bakeMaterial(key)
 end
 local doorZones={4,5,6,9,11,7,15,8,14,2,3,5,11,13,6}
 local stands,stock
-local function place(r,m,d,zone,painted)
+local cast={}
+local function place(r,m,d,zone,painted,merged)
 
  local k=r[1]
  local pos=world(V(r[3],r[4],r[5]))
@@ -1106,7 +1221,11 @@ local function place(r,m,d,zone,painted)
  h:suppressEngineLighting(true)
  if not zone or zone==0 then zone=10 end
  if d then zone=doorZones[d] end
- local item={stand=idx,h=h,k=k,surface=surface,baked=surface~=nil,zone=zone,key=r[2],d=d,yaw=yaw,open=0,flat=false}
+ local item={merged=merged,stand=idx,h=h,k=k,surface=surface,baked=surface~=nil,zone=zone,key=r[2],d=d,yaw=yaw,open=0,flat=false}
+ if k=="ghost" or k=="runner" or k=="bugs" or k=="roach" or k=="dead" or k=="deadbath" then
+  cast[#cast+1]={r=item,base=m,pos=pos}
+  item.slot=#cast
+ end
  parts[#parts+1]=item
  if k=="blade" then fan=h end
 end
@@ -1133,7 +1252,7 @@ local function takePack(n)
  while not packs[n] do requestPack(n) if not packs[n] then coroutine.yield("wait") end end
  local q=packs[n]
  while not q.done do coroutine.yield("wait") end
- if q.save then pcall(function() file.createDir("precipice/fast1") file.write(q.name,q.data) end) end
+ if q.save and hasPermission("file.write") then pcall(function() file.createDir("precipice/fast1") file.write(q.name,q.data) end) end
  packs[n]=nil
  return q.data
 end
@@ -1150,7 +1269,7 @@ local function uv(b,j)
  local a,c,d,e,f=byte(b,j,j+4)
  return (a+c*256+d*65536+e*16777216+(f-128)*4294967296)/100000000
 end
-local bake,offsets,splitBudget=nil,{},0
+local bake,offsets=nil,{}
 local function prepareBake()
  local path="precipice/lighting1.dat"
  local function valid(b) return b and #b==1587605 and b:sub(1,4)=="PL01" end
@@ -1158,7 +1277,7 @@ local function prepareBake()
  if not valid(b) then
   b=fetch("data/sf_filedata/"..path)
   if not valid(b) then print("PRECIPICE / baked light missing, using dim fallback") return end
-  pcall(function() file.createDir("precipice") file.write(path,b) end)
+  if hasPermission("file.write") then pcall(function() file.createDir("precipice") file.write(path,b) end) end
  end
  local j=5
  for i=1,#meta do
@@ -1169,7 +1288,7 @@ local function prepareBake()
  end
  if j~=#b+1 then return end
  bake=b
- splitBudget=math.max(0,hologram.hologramsLeft()-164)
+
 end
 local greys={}
 for i=0,255 do greys[i]=Color(i,i,i,255) end
@@ -1197,8 +1316,14 @@ local function buildSurfaces(points,verts,i)
   verts[last+1],verts[last+2],verts[last+3]=mid,w,c
   if k%120==0 then coroutine.yield() end
  end
- if g==1 or splitBudget<g-1 then return {{mesh.createFromTable(verts,true),byte(b,group),true}} end
- splitBudget=splitBudget-g+1
+ if g==1 then return {{mesh.createFromTable(verts,true),byte(b,group),true}} end
+ -- Count remaining surfaces at the point of use. A previous chip may
+ -- still have been releasing holograms when the light data was read.
+ local need=#meta-i+1
+ for k=i,#meta do if meta[k][1]=="leaf" then need=need+#doors-1 end end
+ if hologram.hologramsLeft()<need+g-1 then
+  return {{mesh.createFromTable(verts,true),byte(b,group),true,true}}
+ end
  local buckets,result={},{}
  for k=1,g do buckets[k]={} end
  for k=0,t-1 do
@@ -1251,7 +1376,7 @@ local function loadPoses()
  if not b or #b~=1030256 then
   b=fetch("data/sf_filedata/"..path)
   if not b or #b~=1030256 then return end
-  pcall(function() file.createDir("precipice") file.write(path,b) end)
+  if hasPermission("file.write") then pcall(function() file.createDir("precipice") file.write(path,b) end) end
  end
  if b:sub(1,4)~="POS1" then return end
  local j=5
@@ -1298,7 +1423,7 @@ local function loadMarks()
  if not b or #b~=413000 then
   b=fetch("data/sf_filedata/"..path)
   if not b or #b~=413000 then return end
-  pcall(function() file.createDir("precipice") file.write(path,b) end)
+  if hasPermission("file.write") then pcall(function() file.createDir("precipice") file.write(path,b) end) end
  end
  if b:sub(1,4)~="DEC1" then return end
  local j=5
@@ -1325,7 +1450,7 @@ local function waterPlane(x,y,z,a,b)
  render.draw3DQuadUV(uv(-1,-1),uv(1,-1),uv(1,1),uv(-1,1))
 end
 hook.add("PostDrawOpaqueRenderables","stains",function(depth,sky)
- if not playing or menu or depth or sky or not projected[0] then return end
+ if not (playing or watching and loaded) or menu or depth or sky or not projected[0] then return end
  render.pushMatrix(Matrix(rot,origin))
  for id=0,7 do
   local m=ui["d"..id]
@@ -1363,7 +1488,7 @@ local function loadRig()
  if not b or #b~=1821536 then
   b=fetch("data/sf_filedata/"..path)
   if not b or #b~=1821536 then return end
-  pcall(function() file.createDir("precipice") file.write(path,b) end)
+  if hasPermission("file.write") then pcall(function() file.createDir("precipice") file.write(path,b) end) end
  end
  if b:sub(1,4)~="RIG1" then return end
  local j=5
@@ -1382,6 +1507,7 @@ local function loadRig()
    j=j+16
    if i%130==0 then coroutine.yield() end
   end
+  rig.v=v rig.index=j rig.n=t
   for first=1,t,400 do
    local size=math.min(400,t-first+1)
    local m=mesh.createEmptySkinned()
@@ -1433,7 +1559,7 @@ local function drawActor(a)
  render.popMatrix()
 end
 hook.add("PostDrawOpaqueRenderables","actors",function(depth,sky)
- if depth or sky or not playing or menu or #actors==0 or not rigs[1] then return end
+ if depth or sky or not (playing or watching and loaded) or menu or #actors==0 or not rigs[1] then return end
  if mesh.trianglesLeftRender()<5000*#actors then return end
  render.setMaterial(bakeMaterial("a0") or mat("u_a0"))
  local c=actors.tint or Color(60,55,48)
@@ -1443,6 +1569,165 @@ hook.add("PostDrawOpaqueRenderables","actors",function(depth,sky)
 end)
 
 
+-- No HUD permission is required for client holograms. Reuse seven
+-- existing actors and skin their two-weight vertices in bounded slices.
+local nextSkin,job=1,nil
+local poses,prepare,stageKey={},{},nil
+local function restore(x)
+ local h=x.r.h
+ if x.m then h:setMesh(x.base) if not x.shared then x.m:destroy() end x.m=nil x.shared=nil end
+ if x.id then
+  h:setPos(x.pos) h:setAngles(A(0,x.r.yaw,0)) h:setScale(V(1,1,1))
+  h:setMeshMaterial(x.r.surface or mat("u_a0"))
+  x.r.tint=nil x.id=nil x.frame=nil
+ end
+end
+local function releaseCast(all)
+ if job and (all or job.x) then job.cancel=true end
+ for _,x in ipairs(cast) do restore(x) end
+ if all then
+  for _,group in pairs(poses) do for _,m in pairs(group) do m:destroy() end end
+  poses,prepare,stageKey={},{},nil
+ end
+end
+local function skinFrame(r,f)
+ local b=r.b
+ local q,bones=r.clips[f[1]+1][1]+f[2]*r.bones*24,{}
+ for i=1,r.bones do
+  local m={}
+  for k=1,12 do m[k]=signed(b,q)/(k%4==0 and 64 or 16000) q=q+2 end
+  bones[i]=m
+ end
+ local pts,tri={},{}
+ local function row(m,i,x,y,z)
+  return m[i]*x+m[i+1]*y+m[i+2]*z+m[i+3]
+ end
+ for i,v in ipairs(r.v) do
+  local l,h,w=bones[v[5]],bones[v[6]],v[7]
+  local x,y,z=v[1].x,v[1].y,v[1].z
+  local function mix(n) return row(l,n,x,y,z)*w+row(h,n,x,y,z)*(1-w) end
+  pts[i]={pos=V(mix(1),mix(5),mix(9)),normal=v[2],u=v[3],v=v[4],color=greys[255]}
+  if i%140==0 then coroutine.yield() end
+ end
+ for i=1,r.n*3 do
+  tri[i]=pts[u16(b,r.index+2*i-2)]
+  if i%600==0 then coroutine.yield() end
+ end
+ return mesh.createFromTable(tri,true)
+end
+local function warm(p)
+ if stageKey==p then return end
+ stageKey=p
+ local list={}
+ if p<2 then list={301,300}
+ elseif p>=4 and p<=7 then list={103,105}
+ elseif p>=13 and p<=16 then list={100}
+ elseif p>=18 and p<=21 then list={102,101}
+ elseif p>=22 and p<=25 then list={103,201,200}
+ elseif p<=30 and p>=26 then list={103,200}
+ elseif p>=31 and p<=34 then list={400,104}
+ elseif p>34 then list={400} end
+ local keep={}
+ prepare={}
+ local function add(id,f)
+  keep[id]=true
+  if not (poses[id] and poses[id][f]) then prepare[#prepare+1]={id,f} end
+ end
+ for _,id in ipairs(list) do add(id,0) end
+ if keep[201] then
+  for _,i in ipairs({4,2,6,1,3,5,7}) do add(201,math.floor(i*rigs[2].clips[2][2]/8)) end
+ end
+ if job and not job.x and not keep[job.id] then job.cancel=true end
+ for id,group in pairs(poses) do
+  if not keep[id] then
+   for _,m in pairs(group) do m:destroy() end
+   poses[id]=nil
+  end
+ end
+end
+local function stepSkin(now)
+ if not job and not stageKey and mesh.trianglesLeft()<22500 then return end
+ if not job then
+  warm(s.p)
+  while #prepare>0 do
+   local q=table.remove(prepare,1)
+   local id,f=q[1],q[2]
+   local rig=rigs[math.floor(id/100)]
+   if (not poses[id] or not poses[id][f]) and mesh.trianglesLeft()>=rig.n+11000 then
+    job={id=id,f=f,run=coroutine.wrap(function()return skinFrame(rig,{id%100,f})end)}
+    break
+   end
+  end
+ end
+ if not job then
+  for i=1,#actors do
+   if nextSkin>#actors then nextSkin=1 end
+   local x,a=cast[nextSkin],actors[nextSkin]
+   nextSkin=nextSkin+1
+   local rig=rigs[a[1]]
+   if x and x.id and rig and not (x.id==201 and poses[201] and poses[201][55]) and mesh.trianglesLeft()>=rig.n then
+    local clip=rig.clips[a[2]+1]
+    local f=math.floor((a[3]+now-a.time)*clip[3]*(a[10] or 1))%clip[2]
+    if x.frame~=f and (not x.m or now>=(x.next or 0)) then
+     job={x=x,id=x.id,f=f,run=coroutine.wrap(function()return skinFrame(rig,{a[2],f})end)}
+     break
+    end
+   end
+  end
+ end
+ if not job then return end
+ local x=job.x
+ if x and x.id~=job.id then job.cancel=true end
+ local stop=timer.systime()+math.min(.002,cpuMax()*.28)
+ repeat
+  local ok,m=pcall(job.run)
+  if not ok then if x then x.next=now+1 end job=nil return end
+  if m and type(m)~="number" then
+   if job.cancel then m:destroy() job=nil return end
+   if not x then
+    poses[job.id]=poses[job.id] or {}
+    poses[job.id][job.f]=m job=nil return
+   end
+   x.r.h:setMesh(m)
+   if x.m and not x.shared then x.m:destroy() end
+   x.shared=nil
+   x.m=m x.frame=job.f x.next=now+.055 job=nil
+   if not x.r.show then x.r.h:setNoDraw(false) x.r.show=true end
+   return
+  end
+ until timer.systime()>=stop
+end
+local function castPose(r,a)
+ local x=cast[r.slot]
+ if not a then restore(x) return false end
+ local id=a[1]*100+a[2]
+ if x.id~=id then
+  restore(x) x.id=id
+  r.h:setMeshMaterial(bakeMaterial("a0") or mat("u_a0"))
+ end
+ local group=poses[id]
+ if group and (not x.m or id==201) then
+  local clip=rigs[a[1]].clips[a[2]+1]
+  local f=math.floor(a[3]*clip[3]*(a[10] or 1))%clip[2]
+  local best,n=nil,clip[2]+1
+  for k in pairs(group) do
+   local dz=math.abs(k-f)
+   dz=math.min(dz,clip[2]-dz)
+   if dz<n then best=k n=dz end
+  end
+  if best and group[best]~=x.m then
+   r.h:setMesh(group[best])
+   if x.m and not x.shared then x.m:destroy() end
+   x.shared=true x.m=group[best] x.frame=best
+  end
+ end
+ local scale=(a[8] or 1)*(a[1]==1 and 1.1 or 1)
+ local ang=A(a[11] or 0,rot.y-a[7]+(a[1]==1 and 90 or 0),a[9] or 0)
+ local pos=at(a[4],a[5],a[6])
+ if a[1]==4 then pos,ang=localToWorld(V(),A(-90,0,0),pos,ang) end
+ r.h:setScale(V(scale,scale,scale)) r.h:setAngles(ang) r.h:setPos(pos)
+ return x.m~=nil
+end
 local makeCone,slices
 local worker=coroutine.wrap(function()
  requestPack(1)
@@ -1493,8 +1778,8 @@ local worker=coroutine.wrap(function()
   if i==110 then prepareImage("credits") end
   for _,piece in ipairs(m) do
    if r[1]=="leaf" then
-    for d=1,#doors do place(r,piece[1],d,piece[2],piece[3]) coroutine.yield() end
-   else place(r,piece[1],nil,piece[2],piece[3]) end
+    for d=1,#doors do place(r,piece[1],d,piece[2],piece[3],piece[4]) coroutine.yield() end
+   else place(r,piece[1],nil,piece[2],piece[3],piece[4]) end
   end
   progress=i
   coroutine.yield()
@@ -1512,18 +1797,26 @@ local cap,used=16,0
 local audioDir="precipice_audio_v1/"
 local wanted,waiting,played,retryAt={},{},{},{}
 local fadeStart
+-- Choose the first random impact before the passage, so the exact clip is ready.
+local fractures={"bright","crack","fast_clean","hollow","slow"}
+local breaks={}
+local function impact(p)
+ local n=s and s.seed and 1+(s.seed*31+(p or s.p)*17)%#fractures or math.random(#fractures)
+ return "break_"..fractures[n].."_stereo"
+end
 local plan={
  [-1]={"anxiety","heartwave"},[0]={"machine_industrial_fan"},[1]={"zombie_hoodoo"},
  [6]={"bump_in_the_night","shadowl1"},[7]={"gate_metal"},
  [10]={"giant"},[11]={"blow"},[13]={"dark_walk","button_light"},
- [15]={"squat2"},[16]={"insect_beehive_swarm","noise33","cassertvwav"},[18]={"shadowl1"},
- [19]={"coeurstop","heartwave"},[21]={"gloomhorizonwav","squeak_metal_gate_01"},
- [24]={"metalfragment","shootinforest","break_hollow_stereo"},[25]={"bump_in_the_night"},[27]={"shadowl1"},
+ [15]={"squat2"},[16]={"insect_beehive_swarm","noise33","cassertvwav","shadowl1"},[18]={"shadowl1"},
+ [19]={"coeurstop","heartwave"},[21]={"gloomhorizonwav","squeak_metal_gate_01","blow","insect_beehive_swarm"},
+ [24]={"metalfragment","shootinforest"},[25]={"bump_in_the_night","insect_beehive_swarm"},[27]={"insect_beehive_swarm"},
  [30]={"button_off"},[32]={"hungrymonster"},
- [34]={"bump_in_the_night","veryscerynoise","eauquicoule","doorbathroom","key_unlocking_metal"},
+ [34]={"bump_in_the_night","hungrymonster","veryscerynoise","eauquicoule","doorbathroom","key_unlocking_metal"},
  [35]={"floating_cities"},[37]={"coeurstop","heart1sec","floating_cities"}
 }
 local quiet={machine_industrial_fan=1,anxiety=1,door_indoor=2,dooropening02_audio=2,
+ doorclosing01_audio=2,door_metal_hatch_01=2,door=2,key_unlocking_metal=2,
  button_light=2,doorbathroom=2,cleinoeilpt=1,eauquicoule=2,floating_cities=3}
 local function rank(name) return quiet[name] or 4 end
 local function free(r)
@@ -1538,13 +1831,17 @@ local function retire(r)
  r.retired=true
  if not r.pending then free(r) end
 end
-local function clear()
- cursorOff() menu=nil
- playing=false active=false
- for _,r in ipairs(parts) do r.h:setNoDraw(true) r.show=false end
+local function silence()
  for _,r in pairs(tracks) do retire(r) end
  wanted,waiting,played,retryAt={},{},{},{}
- fadeStart=nil fx={} flat=false egg=false
+ breaks={} fadeStart=nil fx={} flat=false egg=false
+end
+local function clear()
+ cursorOff() menu=nil
+ releaseCast(true)
+ live=false playing=false active=false watching=false confirmed=false detach()
+ for _,r in ipairs(parts) do r.h:setNoDraw(true) r.show=false end
+ silence()
  if beam then beam:remove() beam=nil end
 end
 local function available()
@@ -1562,9 +1859,28 @@ local function room(priority)
  end
  return true
 end
+local point
+local function emitter(name)
+ if not watching then return end
+ if point then return point end
+ if name=="machine_industrial_fan" then return at(-492,-145,11710) end
+ if name=="metalfragment" or name=="shootinforest" then return at(1845,-205,11445) end
+ if name=="eauquicoule" or name=="veryscerynoise" then return at(-1137,-710,11510) end
+ if name=="hungrymonster" then return s.p==34 and at(-1137,-710,11510) or at(776,-950,11444) end
+ if name=="insect_beehive_swarm" or name:sub(1,6)=="break_" then
+  local a=actors[1]
+  if a then return at(a[4],a[5],a[6]) end
+ end
+ local p=subject()
+ return p and p:getEyePos() or origin
+end
 local function start(r)
  local a=r.a
  if not a or not a:isValid() then free(r) return end
+ if r.spatial then
+  a:setPos(r.pos or emitter(r.name))
+  a:setFade(650,2900,true)
+ end
  a:setVolume(r.vol)
  a:setLooping(r.loop or false)
  if r.offset or r.started then a:setTime(r.offset or 0) end
@@ -1574,20 +1890,20 @@ end
 local function loadChannel(name,request)
  local priority=request and rank(name) or 0
  if not room(priority) then return false end
- local r={name=name,priority=priority,pending=true}
- if request then r.vol=request.vol r.loop=request.loop r.offset=request.offset end
+ local r={name=name,priority=priority,pending=true,spatial=watching}
+ if request then r.pos=request.pos r.vol=request.vol r.loop=request.loop r.offset=request.offset end
  tracks[name]=r used=used+1
  local function receive(a)
   r.pending=false r.a=a
-  if r.retired or (not playing and not menu) or tracks[name]~=r then free(r) return end
+  if r.retired or (not playing and not menu and not live) or tracks[name]~=r then free(r) return end
   if not a then free(r) retryAt[name]=T()+8 return end
   if r.vol then start(r) elseif not wanted[name] then free(r) end
  end
  local path="sound/precipice_live/"..name..".ogg"
- local flags="noplay noblock"
+ local flags=r.spatial and "3d mono noplay noblock" or "noplay noblock"
  local cached=audioDir..name..".ogg"
  local function permitted()
-  if r.retired or tracks[name]~=r or (not playing and not menu) or bass.soundsLeft()<1 then receive(nil) return false end
+  if r.retired or tracks[name]~=r or (not playing and not menu and not live) or bass.soundsLeft()<1 then receive(nil) return false end
   return true
  end
  local function stream()
@@ -1617,15 +1933,16 @@ local function loadChannel(name,request)
  return true
 end
 local function play(name,vol,loop,offset)
- if (not playing and not menu) or not name or string.find(name,"foot",1,true) then return end
+ if (not playing and not menu and not live) or not name or string.find(name,"foot",1,true) then return end
  played[name]=true
+ waiting[name]=nil
  local r=tracks[name]
  if r and r.a and not r.a:isValid() then free(r) r=nil end
  if r then
-  r.vol=vol or .45 r.loop=loop r.offset=offset r.priority=rank(name)
+  r.pos=emitter(name) r.vol=vol or .45 r.loop=loop r.offset=offset r.priority=rank(name)
   if not r.pending then start(r) end
  else
-  local q={vol=vol or .45,loop=loop,offset=offset,deadline=T()+2}
+  local q={pos=emitter(name),vol=vol or .45,loop=loop,offset=offset,deadline=T()+2}
   if not loadChannel(name,q) then waiting[name]=q end
  end
 end
@@ -1641,11 +1958,17 @@ end
 local function schedule(p)
  wanted={dooropening02_audio=true,door_indoor=true}
  played={}
+ for n in pairs(breaks) do if n~=p and n~=p+1 then breaks[n]=nil end end
  local function include(n)
+  if n==16 or n==21 or n==25 or n==27 then
+   breaks[n]=breaks[n] or impact(n)
+   wanted[breaks[n]]=true
+  end
+  if n>=0 and (n<=6 or n>=8 and n<=11 or n>=18 and n<=20) then wanted.doorclosing01_audio=true end
   for _,name in ipairs(plan[n] or {}) do wanted[name]=true end
  end
  include(p) include(p+1)
- if p==35 then fadeStart=T() elseif p~=36 then fadeStart=nil end
+ if p==35 then fadeStart=s and s.t or T() elseif p~=36 then fadeStart=nil end
  local carry={
   machine_industrial_fan=p>=0 and p<=20,
   zombie_hoodoo=p>=1 and p<=3,dark_walk=p==13 or p==14,
@@ -1676,7 +1999,7 @@ local function pump(now)
  if available()<=2 then return end
  local best
  for name in pairs(wanted) do
-  if not played[name] and not tracks[name] and (retryAt[name] or 0)<=now and (not best or rank(name)>rank(best)) then best=name end
+  if not waiting[name] and not played[name] and not tracks[name] and (retryAt[name] or 0)<=now and (not best or rank(name)>rank(best)) then best=name end
  end
  if best then loadChannel(best) end
 end
@@ -1692,7 +2015,7 @@ local function cue(p)
  elseif p==25 then volume("gloomhorizonwav",0)
  elseif p==34 then volume("hungrymonster",0)
  elseif p==35 then play("floating_cities",.55)
- elseif p==37 then play("heart1sec",.8,false) fx.pulse=T()+.9 end
+ elseif p==37 then play("heart1sec",.8,false) fx.beat=T() fx.pulse=fx.beat+.9 end
 end
 local function hint()
  local p=s.p
@@ -1731,6 +2054,24 @@ local function choose(id)
  menu.action=id menu.fade=T()
  net.start("ui_"..id) net.send()
 end
+-- Match the calligraphic main menu and retain the menu's soft edge.
+local creditFonts={}
+local function byline(w,scale)
+ local size=math.max(28,math.floor(scale*52+.5))
+ if creditFonts[size]==nil then
+  local ok,font=pcall(render.createFont,"Gabriola",size,400,true)
+  creditFonts[size]=ok and font or "DermaDefault"
+ end
+ local x=w-math.max(16,math.floor(scale*43))
+ local y=math.max(5,math.floor(scale*18))
+ local text="made by Nogon"
+ render.setFont(creditFonts[size])
+ render.setRGBA(0,0,0,190) render.drawSimpleText(x+1,y+2,text,2,0)
+ render.setRGBA(242,236,231,48)
+ render.drawSimpleText(x-1,y,text,2,0) render.drawSimpleText(x+1,y,text,2,0)
+ render.setRGBA(243,239,234,234) render.drawSimpleText(x,y,text,2,0)
+ render.setFont(render.getDefaultFont())
+end
 local function showMenu(w,h)
  local m=menu
  local scale=math.min(w/1920,h/1080)
@@ -1749,7 +2090,14 @@ local function showMenu(w,h)
  local home=m.page=="home"
  local art=picture(m.page,0,0,1920,1080)
  if home then
-  render.setRGBA(5,4,5,255) rect(65,166,345,205)
+  -- Use an adjacent blank strip of the same menu texture for the settings area.
+  if art then
+   render.setMaterial(ui.home)
+   render.setRGBA(255,255,255,255)
+   render.drawTexturedRectUV(ox+65*scale,oy+166*scale,345*scale,205*scale,415/1920,166/1080,760/1920,371/1080)
+   render.setMaterial()
+  end
+  byline(w,scale)
   if not art then render.setRGBA(255,255,255,255) render.drawSimpleText(w*.5,h*.77,"PRECIPICE",1,1) end
  end
  if m.fade then
@@ -1793,20 +2141,76 @@ local function showMenu(w,h)
  m.down=down
 end
 
+local function eventSound(a)
+ local d=a.door and doors[a.door]
+ if watching and d then point=at(d[1],d[2],d[3]+95) end
+ if a.sound then
+  if a.sound=="arrival_close" then
+   play("door_indoor",.5)
+   fx.latchAt=T()+1.35 fx.latchPos=point
+  elseif a.sound=="door_indoor" then
+   play("door_metal_hatch_01",.35) play("door",.35) play("key_unlocking_metal",.7)
+  elseif a.sound=="gloomhorizonwav" then play("gloomhorizonwav",.6) play("blow",.8)
+  elseif a.sound=="cassertvwav" then play("cassertvwav") play("shadowl1") fx.tv=T()+7
+  elseif a.sound=="veryscerynoise" then play("veryscerynoise",.3) play("hungrymonster",.9,true)
+  else play(a.sound) end
+ end
+ point=nil
+end
+local function hear(a)
+ if not watching or not loaded or not live then return end
+ local p=s.p
+ if fx.passage~=p or fx.born~=s.start then
+  cue(p) fx.passage=p fx.born=s.start
+  -- Reconstruct sustained beds after a late map load. Never replay old door hits.
+  if p>=1 and p<=20 and not tracks.machine_industrial_fan then play("machine_industrial_fan",.08,true) end
+  if (p==2 or p==3) and not tracks.zombie_hoodoo then play("zombie_hoodoo",.9,true) end
+  if p==14 and not tracks.dark_walk then play("dark_walk",.45,true) end
+  if p>=26 and p<=27 and not tracks.bump_in_the_night then play("bump_in_the_night",.48,true) end
+  if p==34 and s.bath and T()-s.bath>=5.4 and T()-s.bath<25 and not a then play("hungrymonster",.9,true) end
+  if T()-s.t>9 then fx.heartbeat=true end
+  if p==24 and s.e4 then fx.metal=T()-s.e4>1 fx.shot=T()-s.e4>1.7 end
+ end
+ if a and a.sound then eventSound(a) end
+end
+net.receive("pc_world",function()
+ local a=net.readTable()
+ local previous=seat
+ seat=a.seat
+ if seat==player():entIndex() then
+  if watching then clear() end
+  return
+ end
+ if active then clear() end
+ if seat==0 then
+  if watching then clear() end
+  return
+ end
+ local scene=a.scene or {p=0,o={},start=T(),t=T()}
+ if previous~=seat or live and (not a.scene or s.start~=scene.start) then silence() end
+ if not watching or previous~=seat or s.p~=scene.p or s.start~=scene.start then
+  releaseCast() actors={} fx={} spin=0
+ end
+ watching=true live=a.scene~=nil
+ s=scene
+ hear(a)
+end)
+
 net.receive("pc",function()
  local a=net.readTable()
  if a.msg then print(a.msg) end
- if a.stop then clear() return end
+ if a.stop then bodies={} seat=0 clear() return end
+ if a.bodies then bodies=a.bodies end
  if a.built then buildFraction=a.built end
  if a.checked then checkStep=1 end
  if a.load then
-  active=true checkStep=0 completeUntil=0
-  local perms={"render.calcviewmodelview","render.calcview","input","input.enablecursor","mesh","material.load","material.create","hologram.create","render.hud","light.create","bass.play2D","file.read","file.write","file.exists","file.existsInGame","material.imagecreate","http.get","bass.loadFile","bass.loadURL"}
-  pcall(setupPermissionRequest,perms,"PRECIPICE / OBJ, materials, HUD, light, sound",true)
-  if not hasPermission("render.hud") or not hasPermission("material.imagecreate") or not hasPermission("input.enablecursor") then
-   print("PRECIPICE / Press E on the chip to allow HUD, cursor, images and audio.")
+  if not loaded then net.start("pc_loading") net.send() end
+  if not active then
+   if watching then clear() end
+   active=true checkStep=0 completeUntil=0 confirmed=false
+   requestAccess(true)
   end
-  if loaded then ready() end
+  ready()
  end
  if a.menu and active and loaded and not playing and not menu then
   completeUntil=T()+.48 front("home")
@@ -1818,14 +2222,7 @@ net.receive("pc",function()
   s=a.state playing=true
   if changed then cue(s.p) end
  end
- if a.sound then
-  if a.sound=="door_indoor" then
-   play("door_metal_hatch_01",.35) play("door",.35) play("key_unlocking_metal",.7)
-  elseif a.sound=="gloomhorizonwav" then play("gloomhorizonwav",.6) play("blow",.8)
-  elseif a.sound=="cassertvwav" then play("cassertvwav") play("shadowl1") fx.tv=T()+7
-  elseif a.sound=="veryscerynoise" then play("veryscerynoise",.3) play("hungrymonster",.9,true)
-  else play(a.sound) end
- end
+ if a.sound then eventSound(a) end
  if a.cmd=="!hint" then hint() end
  if a.cmd=="!texture" then flat=not flat print(flat and "Unlit texture" or "Lit texture") end
 end)
@@ -1833,6 +2230,7 @@ local function once(key,t,when,name,loop,offset)
  if not fx[key] and t>=when then fx[key]=true play(name,.48,loop,offset) end
 end
 local function soundscape(p,t,now,pos)
+ if fx.latchAt and now>=fx.latchAt then fx.latchAt=nil point=fx.latchPos play("doorclosing01_audio",.55) point=nil end
  pump(now)
  if fadeStart and now-fadeStart>30 then volume("floating_cities",.55*(40-now+fadeStart)/10) end
  if p==-1 then
@@ -1855,7 +2253,7 @@ local function soundscape(p,t,now,pos)
  elseif p==37 then
   local distance=(pos-at(-40,-5009,11115)):getLength()/1575
   if now>=(fx.pulse or 0) and (not s.finish or now-s.finish<10) then
-   play("heart1sec",.8,false) fx.pulse=now+math.max(.2,1.9-distance)
+   play("heart1sec",.8,false) fx.beat=now fx.pulse=now+math.max(.2,1.9-distance)
   end
   local heart=tracks.heart1sec
   if heart and heart.a and heart.a:isValid() then heart.a:setPitch(math.min(2,distance+.2)) end
@@ -2231,19 +2629,26 @@ hook.add("CalcView","cinema",function(pos,ang,fov)
  end
  if ang.p then return {origin=pos+V(0,0,z*amp),angles=A(ang.p+dp*amp,ang.y+dy*amp,ang.r+dr*amp),fov=fov} end
 end)
+-- Derive visual choices from server state, independently of local audio
+-- randomness, frame rate, and which passage a spectator first sees.
+local function visualRoll(stage,id)
+ local n=math.sin((s.seed or 1)*.017+stage*71.743+id*15.391)*43758.5453
+ return n-math.floor(n)
+end
 local function rollMask(key,odds,index,pair,start,enter,hold,exit)
  if fx[key] then return end
  fx[key]=true
- if math.random(0,odds)~=0 then return end
- if pair and math.random(2)==2 then
-  if math.random(2)==2 then return end
+ local id=key=="m1" and 11 or 21
+ if visualRoll(s.p,id)>=1/(odds+1) then return end
+ if pair and visualRoll(s.p,id+1)>=.5 then
+  if visualRoll(s.p,id+2)>=.5 then return end
   index=index+1
  end
  fx.mask={masks[index],start,enter,hold,exit}
 end
 local function maskPose(p,now)
  if p==6 then rollMask("m1",0,5,false,s.t+10,.2,3,.2)
- elseif p==7 and s.secret then rollMask("m1",5,3,true,now,0,3,.4)
+ elseif p==7 and s.secret then rollMask("m1",5,3,true,s.secretAt or s.t,0,3,.4)
  elseif p==8 then rollMask("m1",10,1,true,s.t+.7,.2,.6,.2)
  elseif p==9 then rollMask("m1",10,3,true,s.t+4,.2,.8,.2)
  elseif p==13 then rollMask("m1",3,7,false,s.t,0,3,.3)
@@ -2259,16 +2664,17 @@ local function maskPose(p,now)
  return localToWorld(V(v[7],-v[8],v[9])*(.45*f),A(v[10]*f,-v[11]*f,-v[12]*f),at(v[1],v[2],v[3]),A(v[4],rot.y-v[5],-v[6]))
 end
 local dolls={{1018,-78,111.597},{1341,-232,79.183},{1382,-79,129.6},{1845,-67,-64.802}}
-local fractures={"bright","crack","fast_clean","hollow","slow"}
 local function direct(p,t,now)
  actors={}
  local function add(a) a.time=now actors[#actors+1]=a end
  local u=s.e4 and now-s.e4 or -1
  if p==6 then
-  if fx.six==nil then fx.six=math.random(4)==1 end
+  if fx.six==nil then fx.six=visualRoll(6,1)<.25 end
   if fx.six and t>=3.8 and t<5.8 then add({1,3,t-3.8,-578,-147,11444,0}) end
  elseif p==7 and t<5.5 then add({1,5,t,-401,-151,11444,180,1.15})
- elseif p==16 and t>=3 and not s.e3 then add({1,0,t-3,-586,-382,11444,125})
+ -- Event3 destroys only actors already present at its delayed callback.
+ elseif p==16 and t>=3 and (not s.e3 or now-s.e3<.5 or s.e3-s.t<2.5) then
+  add({1,0,t-3,-586,-382,11444,125})
  elseif p==21 then
   if s.e2 then add({1,2,now-s.e2,-609,-1106,11444,90})
   else add({1,2,t,146,-149,11444,180}) end
@@ -2279,7 +2685,7 @@ local function direct(p,t,now)
  elseif p==25 then
   if t<2 then add({1,3,t,1229,-160,11444,180,1.3}) end
   for i,v in ipairs(dolls) do
-   fx[i]=fx[i] or .5+math.random()*.5
+   fx[i]=fx[i] or .5+visualRoll(p,30+i)*.5
    add({2,1,t,v[1],v[2],11445,v[3],1,0,fx[i]})
   end
  elseif p==27 and u>=1.2 and u<3.7 then add({1,3,u-1.2,1645,-517,11444,95})
@@ -2300,15 +2706,17 @@ local function direct(p,t,now)
   if p>=32 then add({4,0,now-s.start,60,-662,11121,-111.601,.7}) end
   if s.blood then add({4,0,now-s.start,-1137,-710,11470,-46.801,.7}) end
  end
+ if watching and not live then return end
  local actor=actors[1]
  if actor and actor[1]==1 and p~=6 and p~=7 and p~=34 then
   local key=actor[2].."/"..actor[4].."/"..#actors
   if key~=fx.spasm then
    fx.spasm=key fx.tail=nil
    play("insect_beehive_swarm",.001,true)
-   play("break_"..fractures[math.random(5)].."_stereo",.2)
+   play(breaks[p] or impact(),.2)
+   breaks[p]=nil
   end
-  fx.gain=.4*math.min(1,actor[3]+.01)*math.max(.05,1-(player():getPos()-at(actor[4],actor[5],actor[6])):getLength()/470)
+  fx.gain=.4*math.min(1,actor[3]+.01)*(watching and 1 or math.max(.05,1-(player():getPos()-at(actor[4],actor[5],actor[6])):getLength()/470))
   volume("insect_beehive_swarm",fx.gain)
  elseif fx.spasm then
   fx.tail=fx.tail or now
@@ -2321,6 +2729,9 @@ end
 local function animate(p,t,now,dt)
  direct(p,t,now)
  local hp,ha=maskPose(p,now)
+ local simple=watching and not hasPermission("render.hud")
+ local cpu=simple and rigs[4] and #cast>=#actors and (stageKey or cast[1].id or mesh.trianglesLeft()>=22500)
+ if not cpu and (stageKey or cast[1] and cast[1].id or job) then releaseCast(true) end
  local reverse=p>=5 and p<9
  spin=(spin+dt*(p==7 and t>5 and 900 or reverse and -90 or 90))%360
  if fan then fan:setAngles(A(0,rot.y+spin,0)) end
@@ -2329,13 +2740,19 @@ local function animate(p,t,now,dt)
  for _,r in ipairs(parts) do
   local k,h=r.k,r.h
   local on=visible(k) or false
-  if r.d then
-   local a=math.max(0,math.min(1,r.open+(s.o[r.d] and 1 or -1)*dt*2))
-   if a~=r.open then r.open=a h:setAngles(A(0,r.yaw+92*a,0)) end
+  if cpu and r.slot then on=castPose(r,actors[r.slot])
+  elseif r.d then
+   local arrival=r.d==1 and p<36
+   local a=math.max(0,math.min(1,r.open+(s.o[r.d] and 1 or -1)*dt*(arrival and 1/1.5 or 2)))
+   if a~=r.open then
+    r.open=a
+    local angle=arrival and 95*a*a*(3-2*a) or 92*a
+    h:setAngles(A(0,r.yaw+angle,0))
+   end
   elseif k=="ghost" or k=="runner" then
    on=false
    for _,a in ipairs(actors) do
-    if not rigs[a[1]] and ((k=="ghost")==(a[1]==1)) then
+    if (simple or not rigs[a[1]]) and ((k=="ghost")==(a[1]==1)) then
      on=true h:setPos(at(a[4],a[5],a[6])) h:setAngles(A(0,rot.y-a[7]+(a[1]==1 and 90 or 0),a[9] or 0)) break
     end
    end
@@ -2344,16 +2761,18 @@ local function animate(p,t,now,dt)
    if on then h:setPos(hp) h:setAngles(ha or A()) end
   elseif r.stand then
    on=true
-   if not r.choice or r.stage~=p and (p>=22 and p<=24 or p==28 and r.stand==8 or p==29 and r.stand==6 or p==30 and r.stand==7) or p==13 and s.torch and not r.took then
-    r.choice=math.random(1,6)
+   local epoch=p<22 and (s.torch and 13 or 0) or math.min(p,24)
+   if r.stand==8 and p>=28 then epoch=28
+   elseif r.stand==6 and p>=29 then epoch=29
+   elseif r.stand==7 and p>=30 then epoch=30 end
+   if r.stage~=epoch or r.seed~=s.seed then
+    r.seed=s.seed r.stage=epoch r.choice=1+math.floor(visualRoll(epoch,50+r.stand)*6)
    end
-   if p==-1 then r.took=false elseif p==13 then r.took=s.torch end
-   r.stage=p
    local index=poseIndex(r,p,now)
    if index~=r.pose then h:setMesh(stock[index]) r.pose=index end
-  elseif k=="roach" then on=not rigs[3] and p==-1 and t>=4 and t<14
-  elseif k=="bugs" and rigs[3] then on=false
-  elseif (k=="dead" or k=="deadbath") and rigs[4] then on=false
+  elseif k=="roach" then on=(simple or not rigs[3]) and p==-1 and t>=4 and t<14
+  elseif k=="bugs" and rigs[3] and not simple then on=false
+  elseif (k=="dead" or k=="deadbath") and rigs[4] and not simple then on=false
   elseif k:sub(1,5)=="clock" then
    local index=tonumber(k:sub(6))+1
    h:setAngles(A(0,rot.y,p>=10 and p<35 and (now*30*index)%360 or hands[index]))
@@ -2392,6 +2811,11 @@ local function channels(p,t,now,pos)
  if enabled[4] then set(10,248,226,192) end
  if p>=13 and p<=21 or p==33 or p==34 then set(11,139,150,171) end
  if p>=31 and p<=34 then set(13,140,154,161) end
+ -- Original Lampe8, Lampe6 and Lampe7 start red. Event4 restores white
+ -- after the first runner crosses the hall, not on entry to the passage.
+ if p>=21 and p<=23 or p==24 and (not s.e4 or now-s.e4<.7) then
+  set(8,244,84,66) set(14,255,72,54) set(15,242,65,73)
+ end
  if p==-1 then
   set(3,181,192,222,t<15 and .94 or t<20 and pulse(3,.05) or t<21.2 and 0 or t<22.4 and pulse(3,.05) or .75)
  elseif p==6 then
@@ -2412,13 +2836,21 @@ local function channels(p,t,now,pos)
  elseif p==12 and s.e2 then off(5)
  elseif p==15 and s.e3 and now-s.e3<3 then cold(6,pulse(6,.03))
  elseif p==16 then
-  if s.e3 then off(6) else red(6) end
+  if not s.e3 then red(6) elseif now-s.e3<.5 then red(6,pulse(6,.03)) else off(6) end
   if t>=3 and t<3.2 then set(11,249,245,228) end
  elseif p==20 then
   for _,z in ipairs({4,5,9}) do red(z,.35+.65*pulse(z,.07)) end
  elseif p==21 then red(7) red(6,pulse(6,.07))
- elseif p==24 and s.e4 and now-s.e4>=.7 and now-s.e4<1.2 or p==25 and t>=1.5 and t<2 then
+ elseif p==24 and s.e4 and now-s.e4>=.7 and now-s.e4<1.2 then
   off(8) off(14) off(15)
+ elseif p==25 or p==26 and t<2 then
+  -- Teleporteur3 cuts two lamps at 1.5 s and restarts them at 1000 at 2 s.
+  for _,z in ipairs({8,14,15}) do
+   local gain=.32+.66*pulse(z,.05)
+   if z==15 or p==25 and t<1.5 then set(z,236,54,63,gain)
+   elseif p==25 and t<2 then off(z)
+   else set(z,145,36,53,gain) end
+  end
  elseif p==26 and t>=2 then
   for _,z in ipairs({8,14,15}) do
    if t<3.5 then off(z) else set(z,137,201,251,pulse(z,.05)) end
@@ -2441,6 +2873,8 @@ local function channels(p,t,now,pos)
  elseif p==33 then cold(6) cold(11,.8)
  elseif p==34 then
   red(6)
+  -- Low amber bathroom light with two short flashes and one longer flicker.
+  set(2,123,108,41)
   if s.washAt then
    local dt=now-s.washAt
    if dt>=1.9 then off(6) elseif dt>=1.6 then red(6,pulse(6,.05)) end
@@ -2449,15 +2883,27 @@ local function channels(p,t,now,pos)
    local u=now-s.bath-5
    if u>=0 then
     if u<.4 or u>=3.4 and u<6.9 or u>=7.6 and u<8.1 then
-     set(2,255,207,53,pulse(2,u<.4 and .03 or .02))
+     local level=(u>=3.4 and u<6.9) and .19 or .31
+     set(2,228,184,52,level*pulse(2,u<.4 and .03 or .02))
     else off(2) end
     if u>=.4 and not s.done then off(6) end
+    -- Restore weak reflected light only after the scripted blackout.
+    if u>=9.1 then
+     set(2,45,43,37)
+     if not s.done then set(6,56,52,45) end
+    end
    end
   end
  elseif p==37 then
-  local distance=(pos-at(-40,-5009,11115)):getLength()
-  local q=math.min(1,distance/900)
-  set(1,244,57+158*q,45+170*q,math.min(1,.3+.7*q))
+  -- EventFinalFin uses centimetres. Convert intensity to display gain for the bake.
+  local r=(pos-at(-40,-5009,11115)):getLength()/1575
+  local green=math.min(1,(1.2*r)^4)
+  local intensity=(4*r)^5
+  local age=now-(fx.beat or s.t)
+  local gap=math.max(0,1-r)
+  if age>=gap and (age<gap+.1 or age>=gap+.3) then intensity=intensity/5 end
+  local gain=math.min(1,math.sqrt(intensity/1150))
+  set(1,238,255*green,255*math.max(0,green-.067),gain)
  end
  return out
 end
@@ -2479,11 +2925,22 @@ local function lighting(p,t,now,pos)
  for _,r in ipairs(parts) do
   if r.show then
    local z=r.zone
+   if r.merged then
+    -- Budget fallback for mixed surfaces. Preserve the active passage's
+    -- blackout instead of inheriting a lamp in the unused final corridor.
+    if r.key=="s07" and p==34 then z=2
+    elseif r.key=="s11" or r.key=="s12" or r.key=="s23" then
+     if p>=21 and p<=30 then z=8
+     elseif p==37 then z=1
+     elseif p>=0 and p<=11 or p>=18 and p<=20 then z=4
+     elseif p>=13 and p<=17 or p==34 then z=6 end
+    end
+   end
    if r.k=="ghost" or r.k=="head" then z=p==16 and 11 or p==27 and 14 or p==-1 and 3 or 10 end
-   local c=palette[z] or palette[10]
+   local c=r.slot and cast[r.slot].id and actors.tint or palette[z] or palette[10]
    local cr,cg,cb=c.r,c.g,c.b
    if boost then cr=math.max(55,cr) cg=math.max(52,cg) cb=math.max(45,cb) end
-   if not r.baked then cr=cr*.36 cg=cg*.36 cb=cb*.36 end
+   if not r.baked and not (r.slot and cast[r.slot].id) then cr=cr*.36 cg=cg*.36 cb=cb*.36 end
    local id=flat and -1 or cr*65536+cg*256+cb
    if id~=r.tint then
     r.h:setColor(flat and white or Color(cr,cg,cb,255))
@@ -2545,10 +3002,12 @@ local function profile()
  return 247,.87,.94,1
 end
 hook.add("PostDrawTranslucentRenderables","beam",function(depth,sky)
- if depth or sky or menu or not playing or not torchOn(T()) or #slices~=9 then return end
+ if depth or sky or menu or not (playing or live and loaded) or not torchOn(T()) or #slices~=9 then return end
+ local p=subject()
+ if not p then return end
  if mesh.trianglesLeftRender()<6100 then return end
- local pos,ang=player():getEyePos(),player():getEyeAngles()
- local dir=player():getAimVector()
+ local pos,ang=p:getEyePos(),p:getEyeAngles()
+ local dir=p:getAimVector()
  local range,r,g,b=profile()
  render.setMaterial(coneMat)
  render.setColorModulation(r,g,b)
@@ -2571,7 +3030,8 @@ end)
 
 
 local function torch()
- if not torchOn(T()) or flat then
+ local p=subject()
+ if not p or not torchOn(T()) or flat then
   if beam then beam:remove() beam=nil end
   return
  end
@@ -2581,18 +3041,21 @@ local function torch()
  end
  local range,r,g,b=profile()
  beam:setFarZ(range) beam:setColor(Color(255*r,255*g,255*b))
- beam:setAngles(player():getEyeAngles()) beam:setPos(player():getEyePos()) beam:update()
+ beam:setAngles(p:getEyeAngles()) beam:setPos(p:getEyePos()) beam:update()
 end
 local retry=0
 hook.add("think","visuals",function()
- if not active then return end
  local now=T()
+ if job and job.cancel and cpuAverage()<cpuMax()*.68 then stepSkin(now) end
+ if not active and not watching then return end
+ if active and not confirmed then ready() end
  if not loaded then
   if now<retry then return end
   if not hasPermission("mesh") or not hasPermission("material.load") or not hasPermission("hologram.create") then retry=now+1 return end
-  if not hasPermission("material.imagecreate") or not hasPermission("file.read") then retry=now+1 return end
-  if cpuAverage()<cpuMax()*.80 then
-   local untilTime=timer.systime()+math.min(.0075,cpuMax()*.72)
+  if not hasPermission("material.imagecreate") then retry=now+1 return end
+  if not hasPermission("file.read") and not hasPermission("file.writeTemp") then retry=now+1 return end
+  if cpuAverage()<cpuMax()*.60 then
+   local untilTime=timer.systime()+math.min(.005,cpuMax()*.40)
    repeat local event=worker() until event=="wait" or loaded or timer.systime()>=untilTime
   end
   return
@@ -2604,20 +3067,33 @@ hook.add("think","visuals",function()
   volume("floating_cities",v)
   return
  end
- if not playing then return end
- if now>=(fx.lightRetry or 0) then
+ if not playing and not watching then return end
+ if (playing or watching and hasPermission("light.create")) and now>=(fx.lightRetry or 0) then
   local ok,msg=pcall(torch)
   if not ok then
    fx.lightRetry=now+3
    if not fx.lightError then printConsole("PRECIPICE / projection: "..tostring(msg)) fx.lightError=true end
   end
  end
+ if watching and rigs[4] and not hasPermission("render.hud") and cpuAverage()<cpuMax()*.68 then stepSkin(now) end
  if now-last<.04 then return end
  local dt=math.min(.15,now-last) last=now
  local p,t,pos=s.p,now-s.t,player():getPos()
+ if watching then
+  local p=subject()
+  pos=p and p:getPos() or origin
+  if live then hear() end
+ end
  animate(p,t,now,dt)
  lighting(p,t,now,pos)
- soundscape(p,t,now,pos)
+ if playing or live then
+  soundscape(p,t,now,pos)
+  if live then
+   for name,r in pairs(tracks) do
+    if r.started and r.a and r.a:isValid() and (r.loop or name=="floating_cities") then r.a:setPos(emitter(name)) end
+   end
+  end
+ end
 end)
 -- Scratch strokes in a 14 by 26 grid. Draw only ink over the player's view.
 local strokes={
@@ -2675,6 +3151,80 @@ local function loadingHUD(w,h)
  local pct=(playing or menu) and 100 or math.min(99,math.floor(80*progress/#meta+18*buildFraction+checkStep))
  scratch(tostring(pct).."%",cx,y+height+13*scale,math.max(.65,scale),234+18*math.sin(T()*2.6))
 end
+-- Exposure of the participant's view, before HUD, transition fades and credits.
+local function gradeScene(w,h,p,t)
+ -- East landing: the bake is normalized to white, compensate the three
+ -- high-intensity red lights while the original Event4 circuit is active.
+ if (p>=21 and p<=23 or p==24 and (not s.e4 or T()-s.e4<.7)) then
+  local q=worldToLocal(player():getEyePos(),A(),origin,rot)
+  local v=math.max(0,math.min(1,(q.x/.45-530)/250))
+  if v>0 then
+   render.setMaterial()
+   render.overrideBlend(true,BLEND.DST_COLOR,BLEND.ONE,BLENDFUNC.ADD)
+   render.setRGBA(255*v,255*v,255*v,255)
+   render.drawRect(0,0,w,h)
+   render.setRGBA(137*v,108*v,146*v,255)
+   render.drawRect(0,0,w,h)
+   render.overrideBlend(false)
+  end
+  return
+ end
+ if p==34 and torchOn(T()) and #slices==9 and (not s.done or T()-s.bath<17.3) then
+  -- Recover the centre of the beam after the scripted blackout. Multiply
+  -- the depth-lit image so surface detail and black silhouettes survive.
+  render.setMaterial()
+  render.overrideBlend(true,BLEND.DST_COLOR,BLEND.ONE,BLENDFUNC.ADD)
+  local fall=s.done and math.max(0,1-(T()-s.bath-16)/1.3) or 1
+  render.setRGBA(139*fall,139*fall,139*fall,255)
+  for i=1,14 do render.drawFilledCircle(w*.5,h*.5,h*(.153+.015*i)) end
+  render.overrideBlend(false)
+  render.setMaterial()
+  return
+ end
+ if p< -1 or p>6 or (p==6 and t>=2 and t<13) then return end
+ local function ramp(x)
+  x=math.max(0,math.min(1,x))
+  return x*x*(3-2*x)
+ end
+ local function fill(r,g,b)
+  render.setRGBA(r,g,b,255)
+  render.drawRect(0,0,w,h)
+ end
+ local function gain(v)
+  render.overrideBlend(true,BLEND.DST_COLOR,BLEND.ONE,BLENDFUNC.ADD)
+  if v>2 then fill(255,255,255) v=v*.5 end
+  local n=math.floor(255*(v-1)+.5)
+  fill(n,n,n)
+ end
+ if p==-1 then
+  local riseBlend=ramp((t-12.4)/2.5)
+  local low=66-36*riseBlend
+  render.setMaterial()
+  render.overrideBlend(true,BLEND.ONE,BLEND.ONE,BLENDFUNC.REVERSE_SUBTRACT)
+  fill(math.floor(low*.95+.5),low,math.floor(low*1.125+.5))
+  gain(1.92-.30*riseBlend)
+  render.overrideBlend(false)
+  local dim=.44*ramp((t-6)/3)+.56*ramp((t-9.4)/3.8)
+  local fade=(.992*dim)*(1-.048*ramp((t-16)/3))*(1-ramp((t-20.9)/.65))
+  if fade>0 then
+   render.setRGBA(0,0,0,255*fade)
+   render.drawRect(0,0,w,h)
+  end
+  return
+ end
+ -- Only the lit upper landing and hallway. Keep the lower flight and outage dark.
+ local q=worldToLocal(player():getEyePos(),A(),origin,rot)
+ local x,y,z=q.x/.45,-q.y/.45,q.z/.45
+ local scale=ramp((z-30)/90)*ramp((y+770)/210)*ramp((230-y)/200)
+  *ramp((x+690)/440)*ramp((405-x)/200)
+ if scale<=0 then return end
+ render.setMaterial()
+ if p==6 then scale=scale*(t<2 and ramp((2-t)/.2) or ramp((t-13)/.4)) end
+ gain(1+2.84*scale)
+ render.overrideBlend(false)
+end
+
+
 hook.add("DrawHUD","screen",function()
  if not active then return end
  local w,h=render.getGameResolution()
@@ -2685,12 +3235,18 @@ hook.add("DrawHUD","screen",function()
  if menu and T()>=completeUntil then showMenu(w,h) return end
  if not playing or T()<completeUntil then
   loadingHUD(w,h)
-  if not loaded and (not hasPermission("material.imagecreate") or not hasPermission("file.read") or not hasPermission("mesh") or not hasPermission("hologram.create")) then
+  if not loaded and (not hasPermission("material.imagecreate") or not hasPermission("mesh") or not hasPermission("hologram.create")) then
    render.setRGBA(255,255,255,230) render.drawSimpleText(w*.5,h*.28,"Press E on the chip to allow images, mesh and file access",1,1)
   end
   return
  end
  local t=T()-s.t
+ -- The engine flashlight is independent of the P13 projected light.
+ if not s.finish and player().isFlashlightOn and player():isFlashlightOn() then
+  local msg="Turn off the GMod flashlight (default F)"
+  render.setRGBA(0,0,0,220) render.drawSimpleText(w*.5+1,h*.12+1,msg,1,1)
+  render.setRGBA(240,234,225,240) render.drawSimpleText(w*.5,h*.12,msg,1,1)
+ end
  if torchOn(T()) and #slices~=9 and not flat then
   -- Vertex-coloured unlit surfaces need a separate view-space beam.
   render.overrideBlend(true,BLEND.DST_COLOR,BLEND.ONE,BLENDFUNC.ADD)
@@ -2701,6 +3257,7 @@ hook.add("DrawHUD","screen",function()
   render.overrideBlend(false)
   render.setMaterial()
  end
+ if not flat and not s.finish then gradeScene(w,h,s.p,t) end
  if s.p==-1 then tint(255*(1-t/3))
  elseif s.p==6 and t>=4 and t<10 then tint(90)
  elseif s.p==11 and s.e2 and T()-s.e2<.7 then tint(160,255,255,255)
